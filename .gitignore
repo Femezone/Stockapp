@@ -3,3 +3,6 @@ __pycache__/
 .streamlit/secrets.toml
 .streamlit/secrets.stockapp.toml
 *.sqlite3
+
+.wrangler/
+node_modules/
