@@ -242,7 +242,7 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-@st.cache_data(ttl=45, show_spinner=False)
+@st.cache_data(ttl=120, show_spinner=False)
 def get_market_snapshot(ticker):
     history = yf.Ticker(ticker).history(period="5d", interval="5m", auto_adjust=False)
     if history.empty or history["Close"].dropna().empty:
@@ -283,14 +283,24 @@ def render_market_snapshot_strip():
         ("NIFTY BANK", "^NSEBANK"),
     ]
     # Fetch first so the market-health pill can reflect the worst move.
+    # The 3 indices are fetched in parallel: serially this took ~10-15s on a
+    # cold cache; concurrently it is roughly one Yahoo round-trip (~5s max).
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _fetch(item):
+        label, ticker = item
+        try:
+            return label, get_market_snapshot(ticker), None
+        except Exception as exc:
+            return label, None, type(exc).__name__
+
     snaps = {}
     snap_errors = {}
-    for label, ticker in indices:
-        try:
-            snaps[label] = get_market_snapshot(ticker)
-        except Exception as exc:
-            snaps[label] = None
-            snap_errors[label] = type(exc).__name__
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for label, snapshot, error_name in pool.map(_fetch, indices):
+            snaps[label] = snapshot
+            if error_name:
+                snap_errors[label] = error_name
 
     def _health_pill():
         pcts = [float(s["change_pct"]) for s in snaps.values() if s]
@@ -340,15 +350,14 @@ def render_market_snapshot_strip():
             st.rerun(scope="app")
 
 
-title_col, snapshot_col = st.columns([1.9, 1.6])
-with title_col:
-    st.title("India Stock Market Dashboard")
-    st.caption(
-        "NSE/BSE watchlist, portfolio tracker, technical charts, company financials, "
-        "news context, and IPO calendar."
-    )
-with snapshot_col:
-    render_market_snapshot_strip()
+# Title only here (pre-login). The snapshot strip is rendered after the login
+# gate below, so the login screen opens instantly instead of waiting ~15s for
+# Yahoo data first.
+st.title("India Stock Market Dashboard")
+st.caption(
+    "NSE/BSE watchlist, portfolio tracker, technical charts, company financials, "
+    "news context, and IPO calendar."
+)
 
 if "custom_holdings" not in st.session_state:
     st.session_state.custom_holdings = []
@@ -1457,6 +1466,12 @@ if not st.session_state.stock_logged_in:
             "Password accounts work without Google setup."
         )
     st.stop()
+
+# Snapshot strip (title row, right side) — rendered only after login so the
+# sign-in screen never waits on Yahoo data.
+_snap_title_col, _snap_col = st.columns([1.9, 1.6])
+with _snap_col:
+    render_market_snapshot_strip()
 
 if st.session_state.stock_profile_loaded_for != st.session_state.stock_user_email:
     try:
