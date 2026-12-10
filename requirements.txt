@@ -1,6 +1,5 @@
 streamlit[auth]
-numpy
-pandas
-plotly>=5.24
-requests
+pillow
+google-genai
 yfinance>=1.7.0
+plotly>=5.24

@@ -1,0 +1,5 @@
+data/
+__pycache__/
+.streamlit/secrets.toml
+.streamlit/secrets.stockapp.toml
+*.sqlite3
