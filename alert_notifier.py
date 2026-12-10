@@ -488,8 +488,21 @@ def classify_market_news(title: str) -> dict[str, Any] | None:
     text = (title or "").lower()
     if not text:
         return None
+    # India-specific topics must win over generic "rate hike" matches: a
+    # headline like "Sensex crash amid RBI rate hike" is an RBI/India story,
+    # not a Fed story (Fed keywords below are checked first in dict order).
+    priority_topics = ("RBI / India Policy", "Govt Policy", "Threats & Probes")
     matched_topic, matched_kw = None, ""
+    for topic in priority_topics:
+        for kw in NEWS_TOPICS[topic]["keywords"]:
+            if kw in text:
+                matched_topic, matched_kw = topic, kw
+                break
+        if matched_topic:
+            break
     for topic, rule in NEWS_TOPICS.items():
+        if matched_topic:
+            break
         for kw in rule["keywords"]:
             if kw in text:
                 matched_topic, matched_kw = topic, kw

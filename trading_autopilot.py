@@ -1,17 +1,31 @@
-"""Standalone 08:30-15:30 IST 3-agent trading autopilot with Telegram & WhatsApp alerts."""
+"""Standalone 08:30-15:30 IST 3-agent trading autopilot with Telegram & WhatsApp alerts.
+
+Runs WITHOUT the browser: Shock Monitor, NewsNow breaking-news alerts and
+the 08:30 pre-market briefing all work from this background process, so
+alerts keep flowing even when the Streamlit page is closed.
+"""
 
 from __future__ import annotations
 
 import argparse
+import re
 import time
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import numpy as np
 import pandas as pd
+import requests
 import yfinance as yf
 
 from alert_notifier import (
+    check_market_shock,
+    classify_market_news,
     dispatch_alerts,
+    format_market_shock_alert,
+    format_news_alert,
+    format_premarket_briefing,
     format_session_summary,
     format_trade_alert,
     load_alert_config_defaults,
@@ -124,6 +138,221 @@ def fetch_stock_snapshot_headless(ticker: str) -> dict[str, Any]:
     }
 
 
+# ---------- Headless market alerts (Shock / NewsNow / Pre-Market) ----------
+# market_news.py is Streamlit-cached; this background process has no Streamlit
+# session, so the same Google News RSS logic is duplicated headless here
+# (same queries, same classifier from alert_notifier).
+
+INDEX_TICKERS = {"NIFTY 50": "^NSEI", "SENSEX": "^BSESN", "NIFTY BANK": "^NSEBANK"}
+
+NEWS_QUERIES = [
+    "Sensex Nifty market crash today",
+    "Federal Reserve rate hike cut Powell",
+    "crude oil prices surge fall Brent",
+    "India trade deal tariff postponed",
+    "RBI repo rate monetary policy",
+    "India government policy cabinet budget subsidy announcement",
+    "company wins big order deal crore contract stock India",
+    "SEBI probe fraud penalty ban company India shares",
+    "bulk deal block deal NSE BSE today",
+    "Japan Nikkei yen market selloff",
+    "war attack missile sanctions market",
+]
+
+
+def fetch_google_news_headless(query: str, limit: int = 15) -> list[dict[str, Any]]:
+    """Google News RSS fetch without Streamlit cache (autopilot-safe)."""
+    if not query or not str(query).strip():
+        return []
+    try:
+        resp = requests.get(
+            "https://news.google.com/rss/search",
+            params={"q": str(query).strip(), "hl": "en-IN", "gl": "IN", "ceid": "IN:en"},
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"},
+            timeout=15,
+        )
+        resp.raise_for_status()
+        root = ET.fromstring(resp.content)
+    except Exception:
+        return []
+    articles = []
+    for item in root.findall(".//item")[:limit]:
+        title = (item.findtext("title") or "").strip()
+        pub_date = (item.findtext("pubDate") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        source_el = item.find("source")
+        publisher = (source_el.text or "").strip() if source_el is not None and source_el.text else ""
+        if publisher and title.endswith(" - " + publisher):
+            title = title[: -(len(publisher) + 3)].strip()
+        articles.append({
+            "Title": title or "News article",
+            "Publisher": publisher,
+            "Published": pub_date,
+            "Link": link,
+        })
+    return articles
+
+
+def fetch_breaking_news_headless(limit_per_query: int = 8) -> list[dict[str, Any]]:
+    """Same multi-topic breaking-news scan as market_news.py, headless."""
+    seen, out = set(), []
+    for q in NEWS_QUERIES:
+        for art in fetch_google_news_headless(q, limit=limit_per_query):
+            title = art.get("Title", "")
+            key = re.sub(r"[^a-z0-9 ]", "", title.lower())[:80]
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            cls = classify_market_news(title)
+            if not cls:
+                continue
+            out.append({**art, **cls})
+    return out
+
+
+def fetch_index_snapshots_headless() -> dict[str, dict[str, Any]]:
+    """Live NIFTY/SENSEX/BANK snapshots (parallel) for shock + briefing."""
+    def _one(item):
+        label, ticker = item
+        try:
+            hist = yf.Ticker(ticker).history(period="5d", interval="5m", auto_adjust=False)
+            if hist.empty or "Close" not in hist:
+                return label, None
+            close = hist["Close"].dropna()
+            if close.empty:
+                return label, None
+            latest = float(close.iloc[-1])
+            prev = float(close.iloc[-2]) if len(close) > 1 else latest
+            chg = (latest - prev) / prev * 100 if prev else 0.0
+            return label, {"price": latest, "change_pct": chg}
+        except Exception:
+            return label, None
+
+    snaps: dict[str, dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for label, snap in pool.map(_one, INDEX_TICKERS.items()):
+            if snap:
+                snaps[label] = snap
+    return snaps
+
+
+def run_market_alerts(
+    *,
+    alert_cfg: dict[str, str],
+    send_tg: bool,
+    send_wa: bool,
+    alert_log: list[dict[str, Any]],
+    seen_titles: list[str],
+    state: dict[str, Any],
+    cooldown_mins: int = 30,
+    crash_pct: float = -1.2,
+    spike_pct: float = 1.2,
+    enable_shock: bool = True,
+    enable_newsnow: bool = True,
+    enable_premarket: bool = True,
+) -> None:
+    """Shock + NewsNow + pre-market briefing checks (background-safe).
+
+    Mutates alert_log / seen_titles / state in place. Prints what it sends.
+    """
+    if not (send_tg or send_wa):
+        print("Market alerts: no channel configured (Telegram/WhatsApp), skipping dispatch.")
+        return
+
+    snaps = fetch_index_snapshots_headless()
+    breaking: list[dict[str, Any]] = []
+
+    # --- 1) Market Shock (crash/surge) ---
+    if enable_shock and snaps:
+        shock = check_market_shock(snaps, crash_pct=crash_pct, spike_pct=spike_pct)
+        if shock:
+            kind = shock["kind"]
+            action_key = f"SHOCK_{kind}"
+            if should_send_alert(alert_log, "MARKET", action_key, cooldown_mins):
+                headlines = []
+                try:
+                    breaking_for_shock = fetch_breaking_news_headless(limit_per_query=3)
+                    headlines = [str(a.get("Title", ""))[:120] for a in breaking_for_shock[:3]]
+                except Exception:
+                    headlines = []
+                text = format_market_shock_alert(shock, headlines)
+                print(text)
+                res = dispatch_alerts(text, alert_cfg, send_telegram=send_tg, send_whatsapp=send_wa)
+                print("Shock alert dispatch:", res)
+                alert_log.append({
+                    "ticker": "MARKET", "action": action_key,
+                    "timestamp_iso": now_ist().isoformat(),
+                })
+            else:
+                print(f"Shock {kind} already alerted within cooldown, skipping.")
+
+    # --- 2) NewsNow breaking news ---
+    if enable_newsnow:
+        try:
+            breaking = fetch_breaking_news_headless()
+        except Exception as exc:
+            print(f"NewsNow scan failed ({type(exc).__name__}): {exc}")
+            breaking = []
+        if breaking:
+            new_items = [
+                it for it in breaking
+                if (it.get("Title") or "") not in seen_titles
+            ]
+            for item in new_items[:2]:
+                sentiment = item.get("sentiment", "Neutral")
+                if sentiment == "Neutral":
+                    continue
+                action_key = f"NEWS_{item.get('topic', 'MARKET')}_{sentiment.upper()}"
+                if not should_send_alert(alert_log, "MARKET", action_key, cooldown_mins):
+                    continue
+                classified = {
+                    "topic": item.get("topic", "Market News"),
+                    "sentiment": sentiment,
+                    "impact": item.get("impact", ""),
+                    "action": item.get("action", ""),
+                }
+                text = format_news_alert(
+                    classified, item.get("Title", ""), item.get("Publisher", ""),
+                )
+                print(text)
+                res = dispatch_alerts(text, alert_cfg, send_telegram=send_tg, send_whatsapp=send_wa)
+                print("NewsNow dispatch:", res)
+                alert_log.append({
+                    "ticker": "MARKET", "action": action_key,
+                    "timestamp_iso": now_ist().isoformat(),
+                })
+            # remember titles so the same headline never re-alerts
+            merged = list(dict.fromkeys(
+                [it.get("Title", "") for it in breaking] + list(seen_titles)
+            ))[:200]
+            seen_titles[:] = merged
+
+    # --- 3) Pre-market briefing (08:30-09:15 IST, once/day) ---
+    if enable_premarket:
+        now = now_ist()
+        today_key = now.strftime("%Y-%m-%d")
+        in_premarket = (
+            now.weekday() < 5
+            and (now.hour, now.minute) >= (8, 30)
+            and (now.hour, now.minute) < (9, 15)
+        )
+        if in_premarket and state.get("premarket_last_sent_date") != today_key:
+            if not breaking:
+                try:
+                    breaking = fetch_breaking_news_headless()
+                except Exception:
+                    breaking = []
+            text = format_premarket_briefing(snaps, breaking)
+            print(text)
+            res = dispatch_alerts(text, alert_cfg, send_telegram=send_tg, send_whatsapp=send_wa)
+            print("Pre-market briefing dispatch:", res)
+            alert_log.append({
+                "ticker": "MARKET", "action": "PREMARKET_BRIEFING",
+                "timestamp_iso": now_ist().isoformat(),
+            })
+            state["premarket_last_sent_date"] = today_key
+
+
 def run_autopilot_cycle(
     *,
     tickers: list[str],
@@ -137,6 +366,14 @@ def run_autopilot_cycle(
     force: bool,
     send_summary: bool,
     alert_log: list[dict[str, Any]],
+    seen_titles: list[str] | None = None,
+    market_state: dict[str, Any] | None = None,
+    cooldown_mins: int = 30,
+    crash_pct: float = -1.2,
+    spike_pct: float = 1.2,
+    enable_shock: bool = True,
+    enable_newsnow: bool = True,
+    enable_premarket: bool = True,
 ) -> None:
     """Execute one scheduled cycle across Agent 1, Agent 2, and Agent 3."""
     session = market_session_status()
@@ -154,6 +391,25 @@ def run_autopilot_cycle(
         bool(alert_cfg.get("twilio_account_sid") and alert_cfg.get("twilio_auth_token"))
         or bool(alert_cfg.get("meta_access_token") and alert_cfg.get("meta_phone_number_id"))
     )
+
+    # --- Market alerts first (Shock / NewsNow / Pre-Market), page-independent ---
+    try:
+        run_market_alerts(
+            alert_cfg=alert_cfg,
+            send_tg=send_tg,
+            send_wa=send_wa,
+            alert_log=alert_log,
+            seen_titles=seen_titles if seen_titles is not None else [],
+            state=market_state if market_state is not None else {},
+            cooldown_mins=cooldown_mins,
+            crash_pct=crash_pct,
+            spike_pct=spike_pct,
+            enable_shock=enable_shock,
+            enable_newsnow=enable_newsnow,
+            enable_premarket=enable_premarket,
+        )
+    except Exception as exc:
+        print(f"Market alerts error ({type(exc).__name__}): {exc}")
 
     news_rows, news_reports = run_news_sentiment_batch(
         tickers,
@@ -263,11 +519,21 @@ def main() -> None:
     parser.add_argument("--once", action="store_true", help="Run one cycle and exit.")
     parser.add_argument("--force", action="store_true", help="Run even outside 08:30-15:30 IST.")
     parser.add_argument("--summary", action="store_true", help="Send a session summary on cycle.")
+    # Market-alert controls (Shock / NewsNow / Pre-Market) — run without the browser
+    parser.add_argument("--cooldown-mins", type=int, default=30, help="Alert cooldown minutes (default 30).")
+    parser.add_argument("--crash-pct", type=float, default=-1.2, help="Crash alert when worst index day%% <= this (default -1.2).")
+    parser.add_argument("--spike-pct", type=float, default=1.2, help="Surge alert when best index day%% >= this (default 1.2).")
+    parser.add_argument("--no-shock", action="store_true", help="Disable market shock (crash/surge) alerts.")
+    parser.add_argument("--no-newsnow", action="store_true", help="Disable NewsNow breaking-news alerts.")
+    parser.add_argument("--no-premarket", action="store_true", help="Disable 08:30 pre-market briefing.")
     args = parser.parse_args()
 
     alert_log: list[dict[str, Any]] = []
-    if args.once:
-        run_autopilot_cycle(
+    seen_titles: list[str] = []
+    market_state: dict[str, Any] = {}
+
+    def _cycle_kwargs() -> dict[str, Any]:
+        return dict(
             tickers=args.tickers,
             capital=args.capital,
             max_risk_pct=args.risk_pct,
@@ -279,25 +545,25 @@ def main() -> None:
             force=args.force,
             send_summary=args.summary,
             alert_log=alert_log,
+            seen_titles=seen_titles,
+            market_state=market_state,
+            cooldown_mins=args.cooldown_mins,
+            crash_pct=args.crash_pct,
+            spike_pct=args.spike_pct,
+            enable_shock=not args.no_shock,
+            enable_newsnow=not args.no_newsnow,
+            enable_premarket=not args.no_premarket,
         )
+
+    if args.once:
+        run_autopilot_cycle(**_cycle_kwargs())
         return
 
     print("Starting 08:30-15:30 IST 3-Agent Trading Autopilot. Press Ctrl+C to stop.")
+    print("Market alerts ON: Shock (crash/surge) + NewsNow + 08:30 Pre-Market — browser not needed.")
     while True:
         try:
-            run_autopilot_cycle(
-                tickers=args.tickers,
-                capital=args.capital,
-                max_risk_pct=args.risk_pct,
-                max_alloc_pct=args.alloc_pct,
-                product=args.product,
-                interval=args.interval,
-                min_vol_ratio=args.min_vol_ratio,
-                min_move_pct=args.min_move_pct,
-                force=args.force,
-                send_summary=args.summary,
-                alert_log=alert_log,
-            )
+            run_autopilot_cycle(**_cycle_kwargs())
         except KeyboardInterrupt:
             print("Autopilot stopped by user.")
             break
