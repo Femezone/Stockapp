@@ -2,6 +2,15 @@ name = "stock-alerts"
 main = "src/index.js"
 compatibility_date = "2024-11-01"
 
+# Custom Domain (NOT a plain route): Cloudflare auto-creates the DNS record
+# + certificate for this hostname, so no manual DNS step is needed and there
+# is no NXDOMAIN. A plain route without a DNS record gives NXDOMAIN.
+# Route ONLY to this dedicated subdomain — never femezone.com/* or
+# www.femezone.com/*, so the store stays completely untouched.
+routes = [
+  { pattern = "stockalerts.femezone.com", custom_domain = true },
+]
+
 # Cron triggers run on UTC. IST = UTC+5:30, so 08:30-15:30 IST Mon-Fri
 # == 03:00-10:00 UTC Mon-Fri. Trigger every 5 minutes in that window.
 # At 08:30 IST (= 03:00 UTC) the first run lands inside the pre-market window.
@@ -10,17 +19,7 @@ crons = [
   "*/5 3-10 * * 1-5",
 ]
 
-# KV binding for dedup/cooldown state. Create the namespace once:
-#   npx wrangler kv namespace create STATE
-# then paste the printed id below.
+# KV binding for dedup/cooldown state.
 [[kv_namespaces]]
 binding = "STATE"
-id = "REPLACE_WITH_KV_NAMESPACE_ID"
-
-# Route ONLY to this dedicated subdomain — never to femezone.com/* or
-# www.femezone.com/*, so the store is completely untouched.
-# (Enable after deploy: Workers & Pages > stock-alerts > Settings > Domains & Routes
-#  > Add route: stockalerts.femezone.com/*  — or use a Custom Domain.)
-# routes = [
-#   { pattern = "stockalerts.femezone.com/*", zone_name = "femezone.com" },
-# ]
+id = "ab4eab297df34772982cdef2dade4ed2"
