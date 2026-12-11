@@ -152,15 +152,18 @@ export async function runCycle(env) {
 }
 
 // Small status page so you can see at a glance when the last alert went out.
+// NOTE: fmtTime() expects an IST-shifted date (nowIST()); state timestamps
+// are stored as UTC ISO strings, so they must go through nowIST() first --
+// otherwise the page shows times 5.5h behind (UTC shown as IST).
 function statusPage(state) {
   const rows = (state.lastSent || []).slice().reverse().map((e) => {
-    const at = e.at ? fmtTime(new Date(e.at)) : "";
+    const at = e.at ? fmtTime(nowIST(new Date(e.at))) : "";
     return `<tr><td>${at}</td><td>${e.kind || ""}</td><td>${e.ok ? "✅" : "❌"} ${(e.channels || []).join(", ")}</td></tr>`;
   }).join("");
   return `<!doctype html><html><head><meta charset="utf-8"><title>Stock Alerts — status</title>
 <style>body{font-family:system-ui,sans-serif;margin:2rem;color:#1e293b}table{border-collapse:collapse}td,th{border:1px solid #e2e8f0;padding:.4rem .8rem}</style>
 </head><body><h2>📊 Stock Alerts (Cloudflare)</h2>
-<p>Last check: <b>${state.lastRunAt ? fmtTime(new Date(state.lastRunAt)) : "—"}</b> · Pre-market last sent: <b>${state.premarketLastSentDate || "—"}</b></p>
+<p>Last check: <b>${state.lastRunAt ? fmtTime(nowIST(new Date(state.lastRunAt))) : "—"}</b> · Pre-market last sent: <b>${state.premarketLastSentDate || "—"}</b></p>
 <table><tr><th>Time</th><th>Kind</th><th>Delivered</th></tr>${rows || '<tr><td colspan="3">No alerts sent yet.</td></tr>'}</table>
 <p style="color:#64748b">Cron: every 5 min, Mon–Fri 08:30–15:30 IST. Shock + NewsNow + Pre-Market briefing.</p>
 </body></html>`;
