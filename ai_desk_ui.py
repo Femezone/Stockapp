@@ -557,6 +557,24 @@ def _render_alerts_panel() -> None:
             )
 
 
+def _cycle_cache_key(tickers, interval, min_vol_ratio, min_move_pct, capital,
+                     max_risk_pct, max_alloc_pct, product, timeframe, user_notes,
+                     use_ai, model) -> str:
+    """Stable key for caching one 3-agent cycle result (disk, 15 min).
+
+    Gemini calls are the expensive part: if the user clicks Run again with
+    identical inputs within 15 minutes, we replay the stored cycle instead
+    of re-burning API quota. Key includes every input that changes output.
+    """
+    import hashlib, json as _json
+    raw = _json.dumps({
+        "t": sorted(tickers), "i": interval, "v": min_vol_ratio, "m": min_move_pct,
+        "c": capital, "r": max_risk_pct, "a": max_alloc_pct, "p": product,
+        "tf": timeframe, "n": user_notes or "", "ai": bool(use_ai), "model": model,
+    }, sort_keys=True)
+    return "cycle:" + hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
 def _execute_three_agent_cycle(
     *,
     tickers: list[str],
@@ -576,7 +594,37 @@ def _execute_three_agent_cycle(
     force_outside_hours: bool,
     show_live_status: bool = True,
 ) -> None:
-    """Run Agent 1 (08:30-15:30 News), Agent 2 (Live Momentum/Volume), and Agent 3 (Risk & Alerts)."""
+    """Run Agent 1 (08:30-15:30 News), Agent 2 (Live Momentum/Volume), and Agent 3 (Risk & Alerts).
+
+    LAZY BY DESIGN: this only runs on an explicit button click (manual scan
+    form submit) or when the user opts into the auto-scan loop. Identical
+    repeat clicks within 15 min replay the disk-cached cycle (no Gemini
+    re-spend); alerts are still re-dispatched through the normal cooldown
+    path, which guards against duplicates.
+    """
+    import disk_cache as _dc
+
+    _ckey = _cycle_cache_key(
+        tickers, interval, min_vol_ratio, min_move_pct, capital,
+        max_risk_pct, max_alloc_pct, product, timeframe, user_notes, use_ai, model,
+    )
+    _cached_cycle = _dc.get_value(_ckey, 15 * 60)
+    if _cached_cycle and _cached_cycle.get("bundles") is not None:
+        st.session_state.ai_news_batch_rows = _cached_cycle.get("news_rows", [])
+        st.session_state.ai_news_reports = _cached_cycle.get("news_reports", {})
+        st.session_state.ai_momentum_rows = _cached_cycle.get("mom_rows", [])
+        st.session_state.ai_momentum_note = _cached_cycle.get("mom_note", "")
+        st.session_state.ai_candidate_bundles = _cached_cycle["bundles"]
+        st.session_state.ai_last_scan_ist = _cached_cycle.get("scan_at", "")
+        if _cached_cycle["bundles"]:
+            st.session_state.ai_desk_result = _cached_cycle["bundles"][0]
+            st.session_state.ai_desk_qa = []
+            _prefill_ticket_state(
+                _cached_cycle["bundles"][0]["strategist"],
+                _cached_cycle["bundles"][0]["live"],
+            )
+        st.caption("♻️ Same inputs — pichla scan result reuse kiya (Gemini dobara nahi chalaya). Naya scan chahiye to params badlo ya 15 min wait karo.")
+        return
     session = market_session_status()
     run_news = session["in_news_window"] or force_outside_hours
     run_momentum = session["in_live_market"] or force_outside_hours
@@ -742,6 +790,21 @@ def _execute_three_agent_cycle(
         st.session_state.ai_desk_qa = []
         _prefill_ticket_state(bundles[0]["strategist"], bundles[0]["live"])
 
+    # Persist this cycle (15-min TTL in the read above) so an identical
+    # repeat click replays it instead of re-calling Gemini. Best effort:
+    # bundles contain only plain dicts/numbers, so JSON round-trip is safe.
+    try:
+        _dc.set_value(_ckey, {
+            "news_rows": st.session_state.ai_news_batch_rows,
+            "news_reports": st.session_state.ai_news_reports,
+            "mom_rows": st.session_state.ai_momentum_rows,
+            "mom_note": st.session_state.ai_momentum_note,
+            "bundles": bundles,
+            "scan_at": st.session_state.ai_last_scan_ist,
+        })
+    except Exception:
+        pass
+
     if st.session_state.alert_auto_dispatch and (
         st.session_state.alert_enable_telegram or st.session_state.alert_enable_whatsapp
     ):
@@ -824,11 +887,16 @@ def render_ai_trading_desk(
         accent="#16a34a", active=bool(st.session_state.alert_dispatch_log),
     )
 
-    kite_client = _render_kite_panel()
-    _render_alerts_panel()
+    # NOTE: Kite + Telegram/WhatsApp alert panels are rendered at the very
+    # BOTTOM of this page (Settings & Connections) so daily users land
+    # straight on the scan/result flow. But the live fragments below read
+    # their toggles/tokens from session_state, so resolve the kite client
+    # here (state is already seeded by _ensure_desk_state above).
+    kite_client = _active_kite_client()
 
     # ---------- Market Shock Monitor (live crash/surge banner + alerts) ----------
-    @st.fragment(run_every="60s")
+    # 180s (was 60s): yfinance calls are the main source of page lag.
+    @st.fragment(run_every="180s")
     def _shock_monitor_fragment() -> None:
         import yfinance as yf  # local import: fragment runs independently
 
@@ -970,7 +1038,8 @@ def render_ai_trading_desk(
     _shock_monitor_fragment()
 
     # ---------- Pre-market briefing (08:30-09:15 IST, once/day) ----------
-    @st.fragment(run_every="60s")
+    # 180s (was 60s): yfinance calls are the main source of page lag.
+    @st.fragment(run_every="180s")
     def _premarket_briefing_fragment() -> None:
         import yfinance as yf  # local import: fragment runs independently
 
@@ -1033,8 +1102,11 @@ def render_ai_trading_desk(
             _record_alert_dispatch(
                 ticker="MARKET", action="PREMARKET_BRIEFING", kind="Pre-Market Briefing", results=res_list,
             )
-            st.session_state.premarket_last_sent_date = today_key
             sent = [r for r in res_list if r.get("ok")]
+            if sent:
+                # Only mark sent on actual delivery -- otherwise a failed
+                # Telegram/WhatsApp call would suppress the briefing all day.
+                st.session_state.premarket_last_sent_date = today_key
             if sent:
                 st.toast(
                     f"🌅 Pre-market briefing sent on {', '.join(r['channel'] for r in sent)}",
@@ -1043,72 +1115,25 @@ def render_ai_trading_desk(
 
     _premarket_briefing_fragment()
 
-    # ---------- NewsNow: breaking-news monitor (Fed/crude/war/trade...) ----------
-    with st.expander("📰 NewsNow — market-moving khabrein (live)", expanded=False):
-        st.caption(
-            "Fed, crude, war, trade deal, RBI, Japan/global jaisi badi khabrein aate hi "
-            "yahan banner dikhega aur (agar alerts ON hain to) WhatsApp/Telegram par "
-            "impact + action hint ke saath alert jayega."
-        )
-        st.session_state.newsnow_enabled = st.toggle(
-            "Enable NewsNow alerts",
-            value=bool(st.session_state.get("newsnow_enabled", True)),
-            key="newsnow_toggle",
-            help="Har 5 minute nayi headlines check hongi; sirf market-moving topics par alert jayega.",
-        )
-        _newsnow_col1, _newsnow_col2 = st.columns([3, 1], vertical_alignment="bottom")
-        if _newsnow_col2.button("🔄 Refresh news", key="newsnow_refresh_btn", width="stretch"):
-            try:
-                from market_news import fetch_market_breaking_news as _fmbn
-                _fmbn.clear()
-            except Exception:
-                pass
-            st.rerun()
-        try:
-            from market_news import fetch_market_breaking_news
-            _breaking = fetch_market_breaking_news()
-        except Exception as _exc:
-            _breaking = []
-            _newsnow_col1.caption(f"News feed unavailable ({type(_exc).__name__}).")
-        st.session_state.newsnow_latest = _breaking
-        if _breaking:
-            for _item in _breaking[:6]:
-                _sent = _item.get("sentiment", "Neutral")
-                _emoji = {"Negative": "🔴", "Positive": "🟢"}.get(_sent, "🟡")
-                st.markdown(
-                    f"{_emoji} **{_item.get('topic', 'News')} ({_sent})** — {_item.get('Title', '')}  \n"
-                    f"<span style='color:#64748b'>{_item.get('Publisher', '')} · {_item.get('Published', '')}</span>",
-                    unsafe_allow_html=True,
-                )
-                st.caption(f"Asar: {_item.get('impact', '')} · Action: {_item.get('action', '')}")
-        else:
-            st.info("Abhi koi market-moving headline nahi mili. Market hours me har 5 min me refresh hota hai.")
+    # NOTE: the NewsNow breaking-news list now lives inside the "News" tab
+    # below (it was a duplicate expander here). The shock fragment above
+    # still auto-alerts on new headlines; the list itself renders in t_news.
 
+    # Gemini/key/model settings now live in the bottom Settings section —
+    # here we only resolve the key (state seeded by _ensure_desk_state)
+    # and show a one-line status. `use_ai` respects the toggle saved in
+    # session_state by the settings widget at the bottom.
     resolved_key = resolve_gemini_api_key(st.session_state.ai_desk_gemini_key)
-    with st.container(border=True):
-        cfg_col1, cfg_col2, cfg_col3 = st.columns([2, 1.3, 1.4], vertical_alignment="bottom")
-        if resolved_key:
-            cfg_col1.success("Gemini AI active for all 3 agents.", icon=":material/psychology:")
-        else:
-            st.session_state.ai_desk_gemini_key = cfg_col1.text_input(
-                "Gemini API Key (optional override if not in secrets)",
-                value=st.session_state.ai_desk_gemini_key,
-                type="password",
-                key="ai_desk_gemini_key_input",
-            ).strip()
-            resolved_key = resolve_gemini_api_key(st.session_state.ai_desk_gemini_key)
-
-        model_choices = list(dict.fromkeys([st.session_state.ai_desk_model, *GEMINI_MODEL_OPTIONS]))
-        st.session_state.ai_desk_model = cfg_col2.selectbox(
-            "Gemini model",
-            model_choices,
-            index=model_choices.index(st.session_state.ai_desk_model),
-            key="ai_desk_model_select",
+    use_ai = bool(st.session_state.get("ai_desk_use_ai", bool(resolved_key)))
+    if resolved_key:
+        st.caption(
+            f"🤖 Gemini AI active · Model: `{st.session_state.ai_desk_model}` "
+            "· settings neeche Settings & Connections me hain."
         )
-        use_ai = cfg_col3.toggle(
-            "Enable Gemini AI",
-            value=bool(resolved_key),
-            key="ai_desk_use_ai",
+    else:
+        st.caption(
+            "🤖 Gemini AI OFF — key nahi mili. Rule-based scan chalega; "
+            "key/model neeche Settings & Connections me set karo."
         )
 
     universe_options = list(dict.fromkeys(
@@ -1232,6 +1257,27 @@ def render_ai_trading_desk(
             force_outside_hours=force_outside,
             show_live_status=True,
         )
+
+    # --- Top signals at a glance (right after a scan) ---
+    _top_bundles = st.session_state.get("ai_candidate_bundles") or []
+    if _top_bundles:
+        st.markdown("#### ⚡ Top Signals — abhi ke top picks")
+        _sig_cols = st.columns(min(3, len(_top_bundles)))
+        for _col, _b in zip(_sig_cols, _top_bundles[:3]):
+            _plan = _b.get("strategist") or {}
+            _risk = _b.get("risk") or {}
+            _action = str(_plan.get("action", "—"))
+            _col.metric(
+                f"{_b.get('ticker', '')} · {_action}",
+                f"₹{float(_b.get('live') or 0):,.2f}",
+                f"Conv {_plan.get('conviction', '—')}% · Entry ₹{float(_plan.get('entry_price') or 0):,.2f} · "
+                f"SL ₹{float(_plan.get('stop_loss') or 0):,.2f} · Tgt ₹{float(_plan.get('target_price') or 0):,.2f}",
+            )
+            _col.caption(
+                f"Risk: {_risk.get('verdict', '—')} · Qty: {_risk.get('recommended_qty', '—')} sh"
+            )
+        st.caption("Details, order ticket aur Q&A neeche Risk tab me hain. Last scan: "
+                   f"{st.session_state.get('ai_last_scan_ist') or '—'}")
 
     if st.session_state.ai_autopilot_enabled and scan_tickers:
         @st.fragment(run_every=f"{int(loop_secs)}s")
@@ -1480,6 +1526,56 @@ def render_ai_trading_desk(
                         st.success(banner[1], icon=":material/check_circle:")
 
     with t_news:
+        # --- NewsNow breaking headlines (moved here from the old expander) ---
+        st.markdown("#### 📰 NewsNow — market-moving khabrein (live)")
+        st.caption(
+            "Fed, crude, war, trade deal, RBI, Japan/global jaisi badi khabrein aate hi "
+            "yahan dikhega aur (agar alerts ON hain to) WhatsApp/Telegram par "
+            "impact + action hint ke saath alert jayega."
+        )
+        st.session_state.newsnow_enabled = st.toggle(
+            "Enable NewsNow alerts",
+            value=bool(st.session_state.get("newsnow_enabled", True)),
+            key="newsnow_toggle",
+            help="Har 5 minute nayi headlines check hongi; sirf market-moving topics par alert jayega.",
+        )
+        _newsnow_col1, _newsnow_col2 = st.columns([3, 1], vertical_alignment="bottom")
+        # LAZY: don't hit the RSS feed on every page render. Show the last
+        # fetched headlines from session state; fetch only on Refresh click
+        # (or first open, when session state is empty).
+        _breaking = st.session_state.get("newsnow_latest") or []
+        if _newsnow_col2.button("🔄 Refresh news", key="newsnow_refresh_btn", width="stretch"):
+            try:
+                from market_news import fetch_market_breaking_news as _fmbn
+                _fmbn.clear()
+            except Exception:
+                pass
+            st.session_state.pop("newsnow_latest", None)
+            st.rerun()
+        if not _breaking:
+            try:
+                from market_news import fetch_market_breaking_news
+                _breaking = fetch_market_breaking_news()
+            except Exception as _exc:
+                _breaking = []
+                _newsnow_col1.caption(f"News feed unavailable ({type(_exc).__name__}).")
+        st.session_state.newsnow_latest = _breaking
+        if _breaking:
+            for _item in _breaking[:6]:
+                _sent = _item.get("sentiment", "Neutral")
+                _emoji = {"Negative": "🔴", "Positive": "🟢"}.get(_sent, "🟡")
+                st.markdown(
+                    f"{_emoji} **{html.escape(str(_item.get('topic', 'News')))} ({html.escape(str(_sent))})** — "
+                    f"{html.escape(str(_item.get('Title', '')))}  \n"
+                    f"<span style='color:#64748b'>{html.escape(str(_item.get('Publisher', '')))} · "
+                    f"{html.escape(str(_item.get('Published', '')))}</span>",
+                    unsafe_allow_html=True,
+                )
+                st.caption(f"Asar: {_item.get('impact', '')} · Action: {_item.get('action', '')}")
+        else:
+            st.info("Abhi koi market-moving headline nahi mili. Market hours me har 5 min me refresh hota hai.")
+        st.divider()
+
         if st.session_state.ai_news_batch_rows:
             st.dataframe(
                 pd.DataFrame(st.session_state.ai_news_batch_rows),
@@ -1563,3 +1659,199 @@ def render_ai_trading_desk(
                     st.write(qa["q"])
                 with st.chat_message("assistant", avatar=":material/smart_toy:"):
                     st.write(qa["a"])
+
+    # NOTE: Settings (Gemini/Kite/Alerts) now live on their own sidebar
+    # page — see render_settings_page() below. Nothing renders here.
+
+
+def render_settings_page() -> None:
+    """Sidebar 'Settings' page: Gemini model/key, Zerodha Kite and
+    Telegram/WhatsApp alert configuration.
+
+    These are set-and-forget settings, so they live on their own page
+    (left sidebar) instead of pushing the daily scan/result flow down.
+    State is seeded by _ensure_desk_state() and shared with the desk via
+    session_state widget keys, so edits here apply immediately everywhere.
+    """
+    _ensure_desk_state()
+    st.subheader("⚙️ Settings & Connections")
+    st.caption(
+        "Zerodha Kite, Telegram/WhatsApp alerts aur Gemini model — ye ek baar set karne wali settings hain. "
+        "Roz ke scan/results AI Trading Desk page par seedhe upar milenge."
+    )
+
+    with st.expander(
+        f"🤖 Gemini AI — {'active' if resolve_gemini_api_key(st.session_state.ai_desk_gemini_key) else 'key not set'} · "
+        f"{st.session_state.ai_desk_model}",
+        expanded=True,
+    ):
+        _set_key_col, _set_model_col, _set_ai_col = st.columns(
+            [2, 1.3, 1.4], vertical_alignment="bottom"
+        )
+        if resolve_gemini_api_key(st.session_state.ai_desk_gemini_key):
+            _set_key_col.success("Gemini AI active for all 3 agents.", icon=":material/psychology:")
+        else:
+            st.session_state.ai_desk_gemini_key = _set_key_col.text_input(
+                "Gemini API Key (optional override if not in secrets)",
+                value=st.session_state.ai_desk_gemini_key,
+                type="password",
+                key="ai_desk_gemini_key_input",
+            ).strip()
+        _model_choices = list(dict.fromkeys([st.session_state.ai_desk_model, *GEMINI_MODEL_OPTIONS]))
+        st.session_state.ai_desk_model = _set_model_col.selectbox(
+            "Gemini model",
+            _model_choices,
+            index=_model_choices.index(st.session_state.ai_desk_model),
+            key="ai_desk_model_select",
+        )
+        # NOTE: do NOT assign st.session_state.ai_desk_use_ai = widget(...):
+        # the widget already stores its value under this key, and assigning
+        # to the same key right after instantiation raises StreamlitAPIException
+        # ("cannot be modified after widget instantiated"). Just call it.
+        _set_ai_col.toggle(
+            "Enable Gemini AI",
+            value=bool(st.session_state.get("ai_desk_use_ai", bool(resolve_gemini_api_key(st.session_state.ai_desk_gemini_key)))),
+            key="ai_desk_use_ai",
+        )
+
+    _render_kite_panel()
+
+
+def render_news_alerts_section() -> None:
+    """Market-alerts view shown at the top of the sidebar 'News' page:
+    live Shock status, NewsNow breaking headlines, and the log of alerts
+    already sent this session.
+
+    READ-ONLY on purpose: sending still happens in the AI Desk fragments
+    and the Cloudflare Worker, so showing it here can never double-send.
+    State is seeded by _ensure_desk_state() (called by render_ai_trading_desk
+    and here) so this works even if the user lands straight on News.
+    """
+    _ensure_desk_state()
+
+    # --- 1) Market shock status (same check the desk fragment runs) ---
+    try:
+        import yfinance as yf
+
+        _snaps: dict[str, dict[str, Any]] = {}
+        for _label, _ticker in {
+            "NIFTY 50": "^NSEI", "SENSEX": "^BSESN", "NIFTY BANK": "^NSEBANK",
+        }.items():
+            try:
+                _hist = yf.Ticker(_ticker).history(period="5d", interval="5m", auto_adjust=False)
+                if _hist.empty or "Close" not in _hist:
+                    continue
+                _close = _hist["Close"].dropna()
+                if _close.empty:
+                    continue
+                _latest = float(_close.iloc[-1])
+                _prev = float(_close.iloc[-2]) if len(_close) > 1 else _latest
+                _snaps[_label] = {
+                    "price": _latest,
+                    "change_pct": (_latest - _prev) / _prev * 100 if _prev else 0.0,
+                }
+            except Exception:
+                continue
+        _shock = check_market_shock(
+            _snaps,
+            crash_pct=float(st.session_state.get("shock_crash_pct", -1.2)),
+            spike_pct=float(st.session_state.get("shock_spike_pct", 1.2)),
+        ) if _snaps else None
+    except Exception:
+        _snaps, _shock = {}, None
+
+    if _shock:
+        if _shock["kind"] == "CRASH":
+            st.error(
+                f"🔴 MARKET CRASH: {_shock['index']} {_shock['change_pct']:+.2f}% aaj — "
+                "naya buy roko, holdings ke support/stop-loss check karo.",
+                icon=":material/warning:",
+            )
+        else:
+            st.success(
+                f"🟢 MARKET SURGE: {_shock['index']} {_shock['change_pct']:+.2f}% aaj — "
+                "momentum strong hai, sirf confirmed breakouts me entry socho.",
+                icon=":material/trending_up:",
+            )
+    elif _snaps:
+        _worst = min(_snaps.items(), key=lambda kv: kv[1]["change_pct"])
+        if _worst[1]["change_pct"] <= -0.8:
+            st.warning(
+                f"🟠 Market weak: {_worst[0]} {_worst[1]['change_pct']:+.2f}% aaj — crash threshold "
+                f"({float(st.session_state.get('shock_crash_pct', -1.2)):+.1f}%) ke paas hai, savdhaan raho.",
+                icon=":material/warning:",
+            )
+        else:
+            st.caption("🟢 Market normal — koi crash/surge threshold cross nahi hua.")
+    else:
+        st.caption("Market data abhi available nahi — thodi der me refresh hoga (har run par Yahoo se 3 indices liye jate hain).")
+
+
+    # --- 2) NewsNow breaking headlines ---
+    st.markdown("#### 📰 NewsNow — market-moving khabrein (live)")
+    st.caption(
+        "Fed, crude, war, trade deal, RBI, Japan/global jaisi badi khabrein. "
+        "AI Trading Desk page par yehi fragments Telegram/WhatsApp par bhi alert bhejte hain "
+        "(aur laptop band ho to Cloudflare Worker bhejta hai) — yahan sirf live list dikhti hai."
+    )
+    st.session_state.newsnow_enabled = st.toggle(
+        "Enable NewsNow alerts",
+        value=bool(st.session_state.get("newsnow_enabled", True)),
+        key="newsnow_toggle",
+        help="Har 5 minute nayi headlines check hongi; sirf market-moving topics par alert jayega.",
+    )
+    _ncol1, _ncol2 = st.columns([3, 1], vertical_alignment="bottom")
+    if _ncol2.button("🔄 Refresh news", key="newsnow_refresh_btn", width="stretch"):
+        try:
+            from market_news import fetch_market_breaking_news as _fmbn
+            _fmbn.clear()
+        except Exception:
+            pass
+        st.rerun()
+    try:
+        from market_news import fetch_market_breaking_news
+        _breaking = fetch_market_breaking_news()
+    except Exception as _exc:
+        _breaking = []
+        _ncol1.caption(f"News feed unavailable ({type(_exc).__name__}).")
+    st.session_state.newsnow_latest = _breaking
+    if _breaking:
+        for _item in _breaking[:6]:
+            _sent = _item.get("sentiment", "Neutral")
+            _emoji = {"Negative": "🔴", "Positive": "🟢"}.get(_sent, "🟡")
+            st.markdown(
+                f"{_emoji} **{html.escape(str(_item.get('topic', 'News')))} ({html.escape(str(_sent))})** — "
+                f"{html.escape(str(_item.get('Title', '')))}  \n"
+                f"<span style='color:#64748b'>{html.escape(str(_item.get('Publisher', '')))} · "
+                f"{html.escape(str(_item.get('Published', '')))}</span>",
+                unsafe_allow_html=True,
+            )
+            st.caption(f"Asar: {_item.get('impact', '')} · Action: {_item.get('action', '')}")
+    else:
+        st.info("Abhi koi market-moving headline nahi mili. Market hours me har 5 min me refresh hota hai.")
+
+    # --- 3) Alerts already sent this session ---
+    st.markdown("#### 📋 Alerts jo bheje gaye hain (is session me)")
+    if st.session_state.get("alert_dispatch_log"):
+        _clean = [
+            {k: v for k, v in row.items() if k != "timestamp_iso"}
+            for row in st.session_state.alert_dispatch_log
+        ]
+        st.dataframe(
+            pd.DataFrame(_clean),
+            width="stretch",
+            hide_index=True,
+            alt="Telegram and WhatsApp dispatch history",
+        )
+        st.caption(
+            "Ye log sirf is browser session ka hai. Telegram/WhatsApp par jo alerts gaye "
+            "hain unki pakki list phone par hi milegi — Cloudflare se gaye alerts yahan nahi dikhte."
+        )
+    else:
+        st.info(
+            "Is session me abhi koi alert nahi bheja gaya. "
+            "Alerts tab bante hain jab koi trigger ho (crash/surge, badi khabar, ya BUY/SELL signal) "
+            "— us waqt ye log yahi bhar jayega."
+        )
+
+    _render_alerts_panel()

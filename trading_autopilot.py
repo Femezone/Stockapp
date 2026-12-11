@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import sys
 import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
@@ -40,6 +41,15 @@ from trading_agents import (
     run_news_sentiment_batch,
     scan_momentum_and_volume,
 )
+
+# Alert texts contain emojis; the default Windows console encoding (cp1252)
+# cannot encode them and crashes headless runs (e.g. NewsNow 🔴 alert).
+# Force UTF-8 stdout/stderr so scheduled runs never die on print().
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
 
 
 def fetch_stock_snapshot_headless(ticker: str) -> dict[str, Any]:
@@ -350,7 +360,12 @@ def run_market_alerts(
                 "ticker": "MARKET", "action": "PREMARKET_BRIEFING",
                 "timestamp_iso": now_ist().isoformat(),
             })
-            state["premarket_last_sent_date"] = today_key
+            # Only mark sent on actual delivery, else a failed channel call
+            # would silently suppress the briefing for the rest of the day.
+            if any(r.get("ok") for r in res):
+                state["premarket_last_sent_date"] = today_key
+            else:
+                print("Pre-market briefing NOT delivered; will retry next cycle.")
 
 
 def run_autopilot_cycle(
@@ -526,6 +541,7 @@ def main() -> None:
     parser.add_argument("--no-shock", action="store_true", help="Disable market shock (crash/surge) alerts.")
     parser.add_argument("--no-newsnow", action="store_true", help="Disable NewsNow breaking-news alerts.")
     parser.add_argument("--no-premarket", action="store_true", help="Disable 08:30 pre-market briefing.")
+    parser.add_argument("--exit-at-close", action="store_true", help="Exit after the first cycle at/after 15:30 IST (for Task Scheduler runs).")
     args = parser.parse_args()
 
     alert_log: list[dict[str, Any]] = []
@@ -569,6 +585,13 @@ def main() -> None:
             break
         except Exception as exc:
             print(f"Autopilot cycle error ({type(exc).__name__}): {exc}")
+        # Scheduled-task mode: stop after market close so the process does
+        # not run (and log "outside window") all night until the next start.
+        if args.exit_at_close and not args.force:
+            _now = now_ist()
+            if (_now.hour, _now.minute) >= (15, 30):
+                print("Past 15:30 IST close -- autopilot exiting (scheduled run done).")
+                break
         time.sleep(max(30, args.poll_seconds))
 
 

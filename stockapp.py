@@ -21,7 +21,7 @@ from yfinance import EquityQuery
 from streamlit.errors import StreamlitSecretNotFoundError
 from urllib.parse import urlsplit
 
-from ai_desk_ui import render_ai_trading_desk
+from ai_desk_ui import render_ai_trading_desk, render_news_alerts_section, render_settings_page
 from market_news import fetch_google_news, fetch_market_breaking_news
 from trading_agents import (
     DEFAULT_SCAN_UNIVERSE,
@@ -29,7 +29,9 @@ from trading_agents import (
     resolve_gemini_api_key,
     run_news_sentiment_batch,
     scan_momentum_and_volume,
+    swing_pullback_signal,
 )
+from trade_charges import roundtrip_costs
 
 
 st.set_page_config(page_title="India Stock Dashboard", page_icon="📈", layout="wide", initial_sidebar_state="expanded")
@@ -316,29 +318,39 @@ def render_market_snapshot_strip():
         return ("🟢 NORMAL", "#15803d", "#dcfce7")
 
     label_text, fg, bg = _health_pill()
-    with st.container(border=True):
-        cols = st.columns([1, 1, 1, 0.85, 0.5])
-        for column, (label, ticker) in zip(cols, indices):
-            snapshot = snaps.get(label)
-            if snapshot:
-                column.metric(label, f"{snapshot['price']:,.2f}", f"{snapshot['change_pct']:+.2f}%")
-            elif label in snap_errors:
-                column.metric(label, "Unavailable", f"({snap_errors[label]})")
-            else:
-                column.metric(label, "Unavailable")
-        cols[3].markdown(
-            f"""
-            <div style="display:flex;justify-content:center;padding-top:0.35rem;">
-              <span title="Market health (worst index move today)"
-                style="display:inline-block;background:{bg};color:{fg};font-size:0.72rem;font-weight:700;
-                       letter-spacing:0.04em;padding:4px 10px;border-radius:999px;white-space:nowrap;">
-                {label_text}
-              </span>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        if cols[4].button("↻ Refresh", key="refresh_market_data", help="Refresh all market data", width="stretch"):
+
+    # Compact single-line strip (shares the title row): one line with all
+    # three indices + health pill, instead of a bordered card with three
+    # stacked metric blocks in their own row below the title.
+    def _chip(_label, _snapshot):
+        _short = _label.replace(" 50", "").replace("NIFTY BANK", "BANK")
+        if _snapshot:
+            _pct = float(_snapshot["change_pct"])
+            _arrow = "▲" if _pct >= 0 else "▼"
+            _color = "#15803d" if _pct >= 0 else "#b91c1c"
+            return (
+                f'<span style="white-space:nowrap"><b style="color:#475569">{_short}</b> '
+                f'<b style="color:#0f172a">{float(_snapshot["price"]):,.2f}</b> '
+                f'<span style="color:{_color};font-weight:700">{_arrow} {abs(_pct):.2f}%</span></span>'
+            )
+        _err = snap_errors.get(_label)
+        _txt = f"({_err})" if _err else "—"
+        return f'<span style="white-space:nowrap"><b style="color:#475569">{_short}</b> <span style="color:#94a3b8">{_txt}</span></span>'
+
+    _chips = " &nbsp;·&nbsp; ".join(_chip(_label, snaps.get(_label)) for _label, _ in indices)
+    st.markdown(
+        f"""
+        <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;
+                    font-size:0.86rem;padding:0.35rem 0.2rem;">
+          <span>{_chips}</span>
+          <span title="Market health (worst index move today)"
+            style="display:inline-block;background:{bg};color:{fg};font-size:0.72rem;font-weight:700;
+                   letter-spacing:0.04em;padding:3px 10px;border-radius:999px;white-space:nowrap;">{label_text}</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    if st.button("↻ Refresh", key="refresh_market_data", help="Refresh all market data"):
             get_stock_full.clear()
             get_market_snapshot.clear()
             get_live_quotes.clear()
@@ -353,11 +365,16 @@ def render_market_snapshot_strip():
 # Title only here (pre-login). The snapshot strip is rendered after the login
 # gate below, so the login screen opens instantly instead of waiting ~15s for
 # Yahoo data first.
-st.title("India Stock Market Dashboard")
-st.caption(
-    "NSE/BSE watchlist, portfolio tracker, technical charts, company financials, "
-    "news context, and IPO calendar."
-)
+# Title + (post-login) index strip share one row, so the NIFTY/SENSEX/BANK
+# strip sits beside the dashboard label instead of taking its own row below
+# it (saves vertical space / scrolling on every page).
+_title_col, _strip_col = st.columns([1.55, 1.95], gap="small", vertical_alignment="center")
+with _title_col:
+    st.title("India Stock Market Dashboard")
+    st.caption(
+        "NSE/BSE watchlist, portfolio tracker, technical charts, company financials, "
+        "news context, and IPO calendar."
+    )
 
 if "custom_holdings" not in st.session_state:
     st.session_state.custom_holdings = []
@@ -704,10 +721,70 @@ def fundamental_feedback(info, statements):
     return positive, risks
 
 
+def _history_from_disk_or_download(ticker, period="2y"):
+    """Daily bars for one ticker: SQLite disk cache first, else ONE batched
+    yf.download call for just this ticker (threaded), then store to disk.
+
+    The batch API is used even for a single ticker because callers like
+    scan_opportunities resolve histories for many tickers in a loop — each
+    loop iteration then hits the disk cache instead of the network after the
+    first cold pass. Returns an empty DataFrame on total failure.
+    """
+    import disk_cache
+
+    cached = disk_cache.get_prices(f"hist:{ticker}:{period}")
+    if cached:
+        try:
+            df = pd.DataFrame(cached)
+            if not df.empty and "Close" in df and "Date" in df:
+                df = df.set_index(pd.to_datetime(df["Date"])).drop(columns=["Date"])
+                return df
+        except Exception:
+            pass
+    try:
+        df = yf.download(
+            ticker, period=period, interval="1d", auto_adjust=False,
+            progress=False, threads=True, timeout=25,
+        )
+    except Exception:
+        df = pd.DataFrame()
+    if df is not None and not df.empty and "Close" in df:
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+        try:
+            _recs = df.reset_index()
+            _idx_col = _recs.columns[0]  # DatetimeIndex name varies by source
+            _recs[_idx_col] = _recs[_idx_col].astype(str)
+            # Cache under a fixed key name so reads never depend on it.
+            _recs = _recs.rename(columns={_idx_col: "Date"})
+            disk_cache.set_prices(f"hist:{ticker}:{period}", _recs.to_dict("records"))
+        except Exception:
+            pass
+    return df if df is not None else pd.DataFrame()
+
+
+def _fetch_info_cached(ticker):
+    """yfinance .info with 7-day SQLite disk cache (fundamentals change slowly)."""
+    import disk_cache
+
+    cached = disk_cache.get_fundamentals(ticker)
+    if cached:
+        return cached
+    try:
+        info = yf.Ticker(ticker).info or {}
+    except Exception:
+        return {}
+    try:
+        disk_cache.set_fundamentals(ticker, info)
+    except Exception:
+        pass
+    return info
+
+
 @st.cache_data(ttl=180, show_spinner=False)
 def get_stock_full(ticker, include_details=True):
     stock = yf.Ticker(ticker)
-    history = stock.history(period="2y", interval="1d", auto_adjust=False)
+    history = _history_from_disk_or_download(ticker, "2y")
     if history.empty or history["Close"].dropna().empty:
         return {"error": "No price history was returned for this ticker."}
 
@@ -784,7 +861,9 @@ def get_stock_full(ticker, include_details=True):
     statement_errors = []
     if include_details:
         try:
-            info = stock.info or {}
+            info = _fetch_info_cached(ticker)
+            if not info:
+                info_error = "Company profile unavailable."
         except Exception as exc:
             info_error = f"Company profile unavailable ({type(exc).__name__})."
         try:
@@ -1467,10 +1546,9 @@ if not st.session_state.stock_logged_in:
         )
     st.stop()
 
-# Snapshot strip (title row, right side) — rendered only after login so the
-# sign-in screen never waits on Yahoo data.
-_snap_title_col, _snap_col = st.columns([1.9, 1.6])
-with _snap_col:
+# Snapshot strip — rendered into the title row's right column, only after
+# login so the sign-in screen never waits on Yahoo data.
+with _strip_col:
     render_market_snapshot_strip()
 
 if st.session_state.stock_profile_loaded_for != st.session_state.stock_user_email:
@@ -1513,11 +1591,13 @@ SECTION_LABELS = {
     "Portfolio": " Portfolio",
     "AI Trading Desk": "AI Trading Desk",
     "Opportunities": " Opportunities",
+    "Long-Term Value": "Long-Term Value",
     "My watchlist": " My watchlist",
     "Market leaders": " Market leaders",
     "Company analysis": "Company analysis",
     "Scenarios & IPOs": " Scenarios & IPOs",
     "News": " News",
+    "Settings": "Settings",
 }
 selected_label = st.sidebar.radio(
     "📊 Dashboard",
@@ -1632,14 +1712,20 @@ def _render_portfolio_entry_editor():
 
 
 if selected_section == "Portfolio":
-    st.subheader("Find stocks")
-    st.caption("Type at least 3 characters to find matching NSE/BSE stocks.")
-    st.text_input(
-        "Company or ticker",
-        placeholder="e.g. Reliance, TCS, INFY",
-        key="stock_search",
-        on_change=update_stock_search,
-    )
+    # Search shares the "Find stocks" heading row (heading left, search box
+    # right) instead of taking its own full-width row below it -- saves
+    # vertical space so the portfolio table starts higher on the page.
+    _find_col, _search_col = st.columns([1.15, 1.85], gap="small", vertical_alignment="bottom")
+    with _find_col:
+        st.subheader("Find stocks")
+        st.caption("Type at least 3 characters to find matching NSE/BSE stocks.")
+    with _search_col:
+        st.text_input(
+            "Company or ticker",
+            placeholder="e.g. Reliance, TCS, INFY — search stock",
+            key="stock_search",
+            on_change=update_stock_search,
+        )
 
     if st.session_state.stock_search_error:
         st.info(st.session_state.stock_search_error)
@@ -1671,53 +1757,75 @@ if selected and selected_section == "Portfolio":
         except Exception as exc:
             st.warning(f"Latest market price unavailable ({type(exc).__name__}).")
 
+    # Compact selected-stock card: name+ticker, price, day change and the
+    # watchlist button share one row; the trade form is a single row below
+    # (no separate heading/caption lines), so the card takes ~half the
+    # vertical space it used to.
     with st.container(border=True):
-        st.markdown(f"### {selected['name']}")
-        st.caption(f"{ticker} · {selected['exch']}")
         is_saved = any(
             item["symbol"] == ticker
             for item in st.session_state.personal_watchlist
         )
         button_label = "Remove from watchlist" if is_saved else "Add to watchlist"
-        if st.button(button_label, key=f"add_watchlist_{ticker}"):
-            if is_saved:
-                st.session_state.personal_watchlist = [
-                    item for item in st.session_state.personal_watchlist
-                    if item["symbol"] != ticker
-                ]
+        _name_col, _price_col, _chg_col, _wl_col = st.columns(
+            [3, 1.15, 1.15, 1.35], gap="small", vertical_alignment="bottom",
+        )
+        with _name_col:
+            st.markdown(
+                f"#### {_html.escape(str(selected['name']))} "
+                f"<span style='font-size:0.78rem;color:#64748b;font-weight:500'>"
+                f"{_html.escape(ticker)} · {_html.escape(str(selected['exch']))}</span>",
+                unsafe_allow_html=True,
+            )
+        with _price_col:
+            if selected_data:
+                _price_col.metric("Price", f"₹{selected_data['price']:,.2f}")
             else:
-                st.session_state.personal_watchlist.append(selected)
-            try:
-                persist_stock_profile()
-            except (sqlite3.Error, OSError) as exc:
-                print(f"Stock profile save error: {type(exc).__name__}")
-                st.error("Could not save your watchlist. Please retry.")
+                _price_col.caption("Price unavailable")
+        with _chg_col:
+            if selected_data:
+                _chg_col.metric(
+                    "Today", f"{selected_data['change_pct']:+.2f}%",
+                    f"₹{selected_data['change']:+,.2f}",
+                )
             else:
-                st.rerun()
+                _chg_col.caption("—")
+        with _wl_col:
+            if st.button(button_label, key=f"add_watchlist_{ticker}", width="stretch"):
+                if is_saved:
+                    st.session_state.personal_watchlist = [
+                        item for item in st.session_state.personal_watchlist
+                        if item["symbol"] != ticker
+                    ]
+                else:
+                    st.session_state.personal_watchlist.append(selected)
+                try:
+                    persist_stock_profile()
+                except (sqlite3.Error, OSError) as exc:
+                    print(f"Stock profile save error: {type(exc).__name__}")
+                    st.error("Could not save your watchlist. Please retry.")
+                else:
+                    st.rerun()
 
         if selected_data:
-            quote_col, change_col, action_col = st.columns([1, 1, 1.5])
-            quote_col.metric("Latest available price", f"₹{selected_data['price']:,.2f}")
-            change_col.metric("Today", f"{selected_data['change_pct']:+.2f}%",
-                              f"₹{selected_data['change']:+,.2f}")
-            action_col.caption(
+            st.caption(
                 f"{selected_data['interval']} · "
-                f"{format_india_time(selected_data['timestamp'])}"
+                f"{format_india_time(selected_data['timestamp'])} · "
+                "manual portfolio entry only — no broker order"
             )
-
             trade_price_key = f"trade_price_{ticker}"
             if trade_price_key not in st.session_state:
                 st.session_state[trade_price_key] = float(selected_data["price"])
             with st.form(f"trade_form_{ticker}"):
-                st.markdown("#### Add a portfolio transaction")
-                side = st.radio(
+                _side_col, quantity_col, price_col, submit_col = st.columns(
+                    [1.3, 1, 1.3, 1], vertical_alignment="bottom",
+                )
+                side = _side_col.radio(
                     "Action",
                     ["Buy", "Sell"],
                     horizontal=True,
                     key=f"trade_side_{ticker}",
-                )
-                quantity_col, price_col, submit_col = st.columns(
-                    [1, 1.3, 1], vertical_alignment="bottom",
+                    label_visibility="collapsed",
                 )
                 quantity = quantity_col.number_input(
                     "Shares",
@@ -1738,9 +1846,6 @@ if selected and selected_section == "Portfolio":
                     type="primary",
                     width="stretch",
                 )
-            st.caption(
-                "This records a manual portfolio transaction only; it does not place a broker order."
-            )
             if trade_submitted:
                 updated, realized, error = apply_portfolio_trade(
                     st.session_state.custom_holdings,
@@ -1875,6 +1980,189 @@ def _opportunity_universe(holdings_tickers, watchlist_tickers):
     return tuple(tickers[:150]), names
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def swing_backtest_pf(ticker):
+    """3-year walk-forward PF for the v3 Pullback strategy on ONE ticker.
+
+    Same params as the offline report (CNC, risk 1.5%, alloc 25%, warmup 200,
+    hold 30d, 5d SL cooldown, net of charges+slippage). Two cache layers:
+    RAM (@st.cache_data, 24h) + SQLite disk (7 days, survives restarts).
+    Returns (profit_factor, n_trades, net_pnl); PF is None when the ticker
+    has no valid history/trades.
+    """
+    import disk_cache
+
+    cached = disk_cache.get_pf(ticker)
+    if cached:
+        pf_val, n_tr, net_val = cached
+        return (
+            None if pf_val is None else float(pf_val),
+            int(n_tr),
+            float(net_val),
+        )
+    try:
+        from walk_forward_backtest import backtest_ticker, summarize
+        hist = _history_from_disk_or_download(ticker, "3y")
+        if hist is None or hist.empty or len(hist) < 210:
+            disk_cache.set_pf(ticker, (None, 0, 0.0))
+            return (None, 0, 0.0)
+        trades = backtest_ticker(
+            ticker, hist, capital=100000.0, max_risk_pct=1.5, max_alloc_pct=25.0,
+            product="CNC", warmup_days=200, max_hold_days=30,
+            slippage_pct=0.1, sl_cooldown_days=5,
+        )
+        s = summarize(trades, capital=100000.0)
+        result = (float(s["profit_factor"]), int(s["trades"]), float(s["net_pnl"]))
+        disk_cache.set_pf(ticker, result)
+        return result
+    except Exception:
+        return (None, 0, 0.0)
+
+
+def long_term_value_scan(ticker_list, names):
+    """Long-Term Value picks: ROE>15%, D/E<0.8 (yfinance debtToEquity is in %),
+    positive earnings growth, AND (15-35% below 52w high OR weekly EMA50/RSI<38
+    oversold zone). Hold-time = median trading days to +15% over 5y history."""
+    # --- Parallel prefetch: batch-download NOT available for 5y per-ticker
+    # histories via one call cheaply across 150 names, so histories come from
+    # the disk-cache layer (yf.download per ticker, threaded) and .info calls
+    # run in a 10-worker pool. Both were previously fully sequential.
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _load_hist(t):
+        try:
+            return _history_from_disk_or_download(t, "5y")
+        except Exception:
+            return pd.DataFrame()
+
+    hist_by_ticker = {}
+    with ThreadPoolExecutor(max_workers=10) as _pool:
+        for _t, _h in zip(ticker_list, _pool.map(_load_hist, ticker_list)):
+            hist_by_ticker[_t] = _h
+
+    info_by_ticker = {}
+    with ThreadPoolExecutor(max_workers=10) as _pool:
+        for _t, _info in zip(ticker_list, _pool.map(_fetch_info_cached, ticker_list)):
+            info_by_ticker[_t] = _info or {}
+
+    rows = []
+    for ticker in ticker_list:
+        hist = hist_by_ticker.get(ticker)
+        if hist is None or hist.empty or "Close" not in hist or len(hist) < 260:
+            continue
+        info = info_by_ticker.get(ticker) or {}
+        if not info:
+            continue
+        roe = _number(info.get("returnOnEquity"))
+        de = _number(info.get("debtToEquity"))
+        eg = _number(info.get("earningsGrowth"))
+        if roe is None or de is None or eg is None:
+            continue
+        if not (roe > 0.15 and de < 80.0 and eg > 0):
+            continue
+        close = hist["Close"].dropna().astype(float)
+        if len(close) < 260:
+            continue
+        live = float(close.iloc[-1])
+        hi52 = float(close.tail(252).max())
+        below52 = (1.0 - live / hi52) * 100.0 if hi52 > 0 else 0.0
+        weekly = close.resample("W").last().dropna()
+        w_ema50 = float(weekly.ewm(span=50, adjust=False).mean().iloc[-1]) if len(weekly) >= 50 else live
+        _wd = weekly.diff()
+        _wg = _wd.clip(lower=0).rolling(14).mean()
+        _wl = (-_wd.clip(upper=0)).rolling(14).mean()
+        _wrs = _wg / _wl.replace(0, np.nan)
+        w_rsi = float((100 - 100 / (1 + _wrs)).iloc[-1]) if len(weekly) >= 15 else 50.0
+        discount_ok = 15.0 <= below52 <= 35.0
+        oversold_ok = (live < w_ema50) and (w_rsi < 38.0)
+        if not (discount_ok or oversold_ok):
+            continue
+        # --- Event-based hold time (FIXED) ---
+        # Old logic measured time-to-+15% from EVERY random day (1,000+
+        # overlapping samples) — meaningless. Correct approach: only measure
+        # from past ENTRY TRIGGER events (the same conditions that make this
+        # stock a pick today: 15-35% below its then-52w high, OR weekly RSI<38
+        # while below weekly EMA50), non-overlapping: after an event resolves
+        # (+15% touched, or 252 trading days pass = censored), the next event
+        # search starts after that resolution.
+        roll_hi = close.rolling(252).max()
+        below_hist = (1.0 - close / roll_hi) * 100.0
+        disc_hist = ((below_hist >= 15.0) & (below_hist <= 35.0)).fillna(False)
+        # Weekly RSI/EMA50 mapped back onto each daily bar (last completed week).
+        _wk_close = close.resample("W").last().dropna()
+        _wk_ema50 = _wk_close.ewm(span=50, adjust=False).mean()
+        _wkd = _wk_close.diff()
+        _wkl = (-_wkd.clip(upper=0)).rolling(14).mean()
+        _wkr = _wkd.clip(lower=0).rolling(14).mean() / _wkl.replace(0, np.nan)
+        _wk_rsi = 100 - 100 / (1 + _wkr)
+        _wk_over = ((_wk_close < _wk_ema50) & (_wk_rsi < 38.0)).fillna(False)
+        # Map each week-label to the first daily bar on/after it (no look-ahead:
+        # an event on day i only uses weekly data whose week ended <= day i).
+        over_hist = pd.Series(False, index=close.index)
+        if len(_wk_over):
+            wk_labels = _wk_over.index
+            pos = close.index.searchsorted(wk_labels)
+            for _wi, _p in enumerate(pos):
+                if _p < len(close) and bool(_wk_over.iloc[_wi]):
+                    over_hist.iloc[_p:] = True if _p == 0 else over_hist.iloc[_p:]
+                    # set from this bar until next week label is handled below
+            # forward-fill the mapped oversold flag weekly:
+            _map = pd.Series(np.nan, index=close.index, dtype=float)
+            for _wi, _p in enumerate(pos):
+                if _p < len(close):
+                    _map.iloc[_p] = 1.0 if bool(_wk_over.iloc[_wi]) else 0.0
+            over_hist = _map.ffill().fillna(0.0).astype(bool)
+        trigger = (disc_hist | over_hist).fillna(False)
+        vals = close.values
+        trig = trigger.values if hasattr(trigger, "values") else np.asarray(trigger)
+        days_list = []
+        n_hist = len(vals)
+        i = 252  # rolling 52w high needs a year of warmup
+        while i < n_hist - 1:
+            if not trig[i]:
+                i += 1
+                continue
+            lvl = vals[i] * 1.15
+            resolved = None
+            for j in range(i + 1, min(n_hist, i + 1 + 252)):
+                if vals[j] >= lvl:
+                    resolved = j
+                    break
+            if resolved is None:
+                # censored: never reached +15% within a year — skip this
+                # event (do not count it as a fast success); move past window
+                i = min(n_hist - 1, i + 252)
+                continue
+            days_list.append(resolved - i)
+            i = resolved + 1  # non-overlapping: next event after resolution
+        if len(days_list) >= 3:
+            med_days = int(np.median(days_list))
+            hold_label = (f"~{med_days // 21} mo ({len(days_list)} past events)" if med_days >= 21
+                          else f"~{med_days} trading days ({len(days_list)} past events)")
+        elif days_list:
+            med_days = None
+            hold_label = f"Insufficient history ({len(days_list)} past event(s), need 3)"
+        else:
+            med_days = None
+            hold_label = "Insufficient history (no past entry-trigger events)"
+        rows.append({
+            "Company": names.get(ticker) or ticker,
+            "Ticker": ticker,
+            "Price (₹)": round(live, 2),
+            "ROE %": round(roe * 100, 1),
+            "Debt/Eq": round(de / 100.0, 2),
+            "Earn Growth %": round(eg * 100, 1),
+            "Below 52w High %": round(below52, 1),
+            "Weekly RSI": round(w_rsi, 1),
+            "Est Hold (days)": med_days if med_days is not None else np.nan,
+            "Past Events": len(days_list),
+            "Est Hold (approx)": hold_label,
+            "Entry Zone": ("Discount zone (15-35% below 52w high)" if discount_ok else "Oversold zone (below weekly EMA50, RSI<38)"),
+        })
+    rows.sort(key=lambda r: (r["Est Hold (days)"] if pd.notna(r["Est Hold (days)"]) else 9999))
+    return rows[:20]
+
+
 @st.cache_data(ttl=600, show_spinner=False)
 def scan_opportunities(tickers, names_json):
     """Score a wide universe for breakouts, news catalysts and records.
@@ -1980,6 +2268,57 @@ def scan_opportunities(tickers, names_json):
         })
     long_rows.sort(key=lambda r: r["Long Score"], reverse=True)
 
+    # --- Short-Term Swing: Trend Pullback (live twin of backtest v3) ---
+    swing_rows = []
+    for ticker in ticker_list:
+        try:
+            _sd = get_stock_full(ticker, include_details=False)
+        except Exception:
+            continue
+        _hist = _sd.get("history") if isinstance(_sd, dict) else None
+        if _hist is None:
+            continue
+        try:
+            _sig = swing_pullback_signal(_hist)
+        except Exception:
+            _sig = None
+        if not _sig:
+            continue
+        _net_rr = 2.5
+        try:
+            _ct = roundtrip_costs(side="BUY", entry=_sig["entry"], exit_price=_sig["target"], qty=1, product="CNC")
+            _cs = roundtrip_costs(side="BUY", entry=_sig["entry"], exit_price=_sig["stop_loss"], qty=1, product="CNC")
+            _nr = (_sig["target"] - _sig["entry"]) - _ct["total_cost"]
+            _nri = (_sig["entry"] - _sig["stop_loss"]) + _cs["total_cost"]
+            _net_rr = round(_nr / _nri, 2) if _nri > 0 else 0.0
+        except Exception:
+            pass
+        # --- Backtest gate (PF>=1.20 with >=8 trades; small samples are noise) ---
+        try:
+            _pf, _pf_trades, _pf_net = swing_backtest_pf(ticker)
+        except Exception:
+            _pf, _pf_trades, _pf_net = None, 0, 0.0
+        _fit = (_pf is not None and _pf >= 1.20 and _pf_trades >= 8)
+        swing_rows.append({
+            "Company": names.get(ticker) or _sd.get("name") or ticker,
+            "Ticker": ticker,
+            "Price (₹)": _sig["entry"],
+            "Entry ₹": _sig["entry"],
+            "Stop ₹": _sig["stop_loss"],
+            "Target ₹": _sig["target"],
+            "BE Level ₹": _sig["be_level"],
+            "Risk %": round((_sig["entry"] - _sig["stop_loss"]) / _sig["entry"] * 100, 1) if _sig["entry"] else 0.0,
+            "Net R:R": _net_rr,
+            "ADX": _sig["adx"],
+            "RSI": _sig["rsi"],
+            "EMA20 ₹": _sig["ema20"],
+            "Hold": "Up to 30 sessions (CNC)",
+            "Hist PF (3y)": round(_pf, 2) if _pf is not None else np.nan,
+            "Hist Trades": _pf_trades,
+            "Status": "✅ ACTIVE BUY" if _fit else "⛔ Strategy Unfit (PF < 1.2)",
+        })
+    swing_rows.sort(key=lambda r: r.get("Net R:R") or 0, reverse=True)
+
     short_rows = []
     for r in mom_rows:
         price = float(r["Price"] or 0)
@@ -2013,7 +2352,7 @@ def scan_opportunities(tickers, names_json):
             "Hold": plan["hold"],
             "Verdict Reason": verdict_reason,
         })
-    return short_rows, long_rows[:40]
+    return short_rows, long_rows[:40], swing_rows
 
 
 def _recompute_portfolio_from_history():
@@ -2031,7 +2370,7 @@ def _recompute_portfolio_from_history():
     return holdings, realized_total, ""
 
 
-@st.fragment(run_every="60s")
+@st.fragment(run_every="300s")
 def render_portfolio():
     holdings_df = portfolio_df(st.session_state.custom_holdings)
     if holdings_df.attrs.get("quote_warning"):
@@ -2111,19 +2450,38 @@ elif selected_section == "AI Trading Desk":
         persist_profile_fn=persist_stock_profile,
     )
 
+elif selected_section == "Settings":
+    render_settings_page()
+
 elif selected_section == "Opportunities":
     st.subheader("Opportunities — stocks that can move next")
     holdings_tickers = tuple(item["ticker"] for item in st.session_state.custom_holdings)
     watchlist_tickers = tuple(s.get("symbol", "") for s in st.session_state.personal_watchlist if s.get("symbol"))
     universe, opp_names = _opportunity_universe(holdings_tickers, watchlist_tickers)
-    st.caption(f"{len(universe)} stocks scanned · cached 10 min")
+    import disk_cache as _dc_opp
+    _scan_key = "opportunities:" + ",".join(sorted(universe))
     if st.button("🔄 Rescan now", key="opportunities_refresh"):
         _opportunity_universe.clear()
         scan_opportunities.clear()
         get_stock_full.clear()
+        _dc_opp.clear_prefix("scan:opportunities:")
         st.rerun()
-    with st.spinner("Scanning market for breakouts, news catalysts and records…"):
-        short_rows, long_rows = scan_opportunities(universe, json.dumps(opp_names))
+    # Instant render: last completed scan snapshot from disk (survives
+    # restarts); heavy live scan only on Rescan / first-ever visit.
+    _snap = _dc_opp.get_scan(_scan_key)
+    if _snap:
+        short_rows, long_rows, swing_rows = _snap["short"], _snap["long"], _snap["swing"]
+        st.caption(f"💾 Cached scan ({_snap.get('at', '')}) — page instant load. Fresh data ke liye Rescan dabao.")
+    else:
+        with st.spinner("Pehla scan chal raha hai (150 stocks + backtests)… agli baar se instant cached table milegi."):
+            short_rows, long_rows, swing_rows = scan_opportunities(universe, json.dumps(opp_names))
+        try:
+            _dc_opp.set_scan(_scan_key, {
+                "short": short_rows, "long": long_rows, "swing": swing_rows,
+                "at": datetime.now().strftime("%d %b %I:%M %p"),
+            })
+        except Exception:
+            pass
 
     st.markdown("#### ⚡ Short-term — aaj ke breakout / volume setups")
     if short_rows:
@@ -2149,6 +2507,47 @@ elif selected_section == "Opportunities":
         )
     else:
         st.info("Abhi koi short-term setup nahi mila (market band hai ya volume spike nahi). Market hours me dobara try karo.")
+
+    st.divider()
+    st.markdown("#### 🌊 Short-Term Swing — Trend Pullback (backtested v3, CNC long-only)")
+    st.caption(
+        "Uptrend (Close > EMA200, EMA50 > EMA200) + ADX>22 me EMA20 ke 2% ke andar pullback, "
+        "RSI 40–58, bullish candle. SL = 1.5×ATR, Target = 2.5R, BE trail +1.5R par. "
+        "Yahi rules walk-forward backtest me +₹26,945 / PF 1.101 diye the (24 stocks, 3y, net of costs) — "
+        "edge patla hai, isliye Net R:R charges+slippage ke baad dikhaya hai. "
+        "Backtest me SL hit ke baad 5 din ka cooldown tha; live me wahi stock dobara signal de to purana SL recheck karo. "
+        "BACKTEST GATE: har signal ke saath us stock ka 3y walk-forward PF dikhta hai (24h cached) — "
+        "sirf PF ≥ 1.20 ∧ ≥8 trades wale stocks ACTIVE BUY hain; baaki 'Strategy Unfit' badge ke saath alag table me hain "
+        "(chhote sample par PF noise hota hai, isliye trade-count guard rakha hai)."
+    )
+    if swing_rows:
+        swing_df = pd.DataFrame(swing_rows)
+        _fit_df = swing_df[swing_df["Status"].str.startswith("✅")] if "Status" in swing_df else swing_df
+        _unfit_df = swing_df[~swing_df.index.isin(_fit_df.index)] if "Status" in swing_df else swing_df.iloc[0:0]
+        _swing_fmt = {
+            "Price (₹)": "₹{:,.2f}", "Entry ₹": "₹{:,.2f}", "Stop ₹": "₹{:,.2f}",
+            "Target ₹": "₹{:,.2f}", "BE Level ₹": "₹{:,.2f}", "EMA20 ₹": "₹{:,.2f}",
+            "Risk %": "{:.1f}%", "Net R:R": "{:.2f}:1", "ADX": "{:.1f}", "RSI": "{:.1f}",
+            "Hist PF (3y)": "{:.2f}",
+        }
+        if not _fit_df.empty:
+            st.markdown("**✅ ACTIVE BUY — Strategy Fit (PF ≥ 1.20, ≥8 trades)**")
+            st.dataframe(
+                _fit_df.style.format(_swing_fmt, na_rep="—"),
+                width="stretch", hide_index=True,
+                alt="Trend Pullback swing setups that pass the 3-year backtest profit-factor gate",
+            )
+        else:
+            st.info("Abhi koi stock BACKTEST GATE pass nahi kar raha (PF ≥ 1.20 ∧ ≥8 trades) — neeche unfit signals dekho, unpar trade mat lo.")
+        if not _unfit_df.empty:
+            st.markdown("**⛔ Strategy Unfit (PF < 1.2) — signal hai, lekin historical edge nahi**")
+            st.dataframe(
+                _unfit_df.style.format(_swing_fmt, na_rep="—"),
+                width="stretch", hide_index=True,
+                alt="Trend Pullback signals whose 3-year backtest profit factor is below 1.2",
+            )
+    else:
+        st.info("Abhi koi Trend Pullback setup nahi mila — uptrend + ADX>22 + EMA20 pullback combo rare hota hai, roz check karna sahi rahega.")
 
     st.divider()
     st.markdown("#### 🎯 Long-term — trend + news + 52-week high wale stocks")
@@ -2247,6 +2646,65 @@ elif selected_section == "Opportunities":
         )
     else:
         st.info("Abhi portfolio me koi holding nahi hai. Upar wali ENTRY NOW picks dekh lo — wahi tumhare pehle candidates hain.")
+
+elif selected_section == "Long-Term Value":
+    st.subheader("🏦 Long-Term Value — quality stocks at a discount")
+    st.caption(
+        "Rules: ROE > 15% + Debt/Equity < 0.8 + positive earnings growth (yfinance fundamentals, "
+        "can be incomplete/delayed), AND price 15–35% below 52-week high OR weekly below EMA50 with "
+        "weekly RSI < 38 (oversold zone). Est Hold = MEDIAN trading days to +15% measured only from past "
+        "ENTRY-TRIGGER events (same discount/oversold conditions, non-overlapping) in 5y history — "
+        "not from random days. Stocks with <3 past events show 'Insufficient history'."
+    )
+    holdings_tickers_lt = tuple(item["ticker"] for item in st.session_state.custom_holdings)
+    watchlist_tickers_lt = tuple(s.get("symbol", "") for s in st.session_state.personal_watchlist if s.get("symbol"))
+    universe_lt, opp_names_lt = _opportunity_universe(holdings_tickers_lt, watchlist_tickers_lt)
+    import disk_cache as _dc_lt
+    _lt_key = "ltvalue:" + ",".join(sorted(universe_lt))
+    if st.button("🔄 Rescan now", key="lt_value_refresh"):
+        _opportunity_universe.clear()
+        _dc_lt.clear_prefix("scan:ltvalue:")
+        st.rerun()
+    _lt_snap = _dc_lt.get_scan(_lt_key)
+    if _lt_snap:
+        lt_rows = _lt_snap["rows"]
+        st.caption(f"💾 Cached scan ({_lt_snap.get('at', '')}) — instant load. Fresh data ke liye Rescan dabao.")
+    else:
+        with st.spinner("Pehla scan chal raha hai (5y history + fundamentals, parallel)… agli baar se instant milega."):
+            lt_rows = long_term_value_scan(list(universe_lt), opp_names_lt)
+        try:
+            _dc_lt.set_scan(_lt_key, {
+                "rows": lt_rows, "at": datetime.now().strftime("%d %b %I:%M %p"),
+            })
+        except Exception:
+            pass
+    if lt_rows:
+        lt_df = pd.DataFrame(lt_rows)
+        st.dataframe(
+            lt_df.style.format({
+                "Price (₹)": "₹{:,.2f}", "ROE %": "{:.1f}%", "Debt/Eq": "{:.2f}",
+                "Earn Growth %": "{:+.1f}%", "Below 52w High %": "{:.1f}%",
+                "Weekly RSI": "{:.1f}", "Est Hold (days)": "{:.0f}", "Past Events": "{:.0f}",
+            }, na_rep="—"),
+            width="stretch", hide_index=True,
+            alt="Long-term value picks with ROE, leverage, earnings growth, discount to 52-week high and estimated holding time to +15%",
+        )
+        st.caption(
+            "Sorted by fastest median time-to-+15% first. Fundamentals come from yfinance and can be "
+            "incomplete or delayed — verify ROE/debt/earnings growth on NSE/BSE filings before investing. "
+            "This is research support, not investment advice; long-term positions still need size discipline."
+        )
+        # Open a pick directly in Company analysis
+        lt_pick_labels = {f"{r['Company']} ({r['Ticker']})": r["Ticker"] for r in lt_rows}
+        lt_picked = st.selectbox("Ek stock open karo analysis ke liye", list(lt_pick_labels), key="lt_pick")
+        if st.button("Open in Company analysis", key="lt_open"):
+            lt_ticker_pick = lt_pick_labels[lt_picked]
+            lt_name_pick = next((r["Company"] for r in lt_rows if r["Ticker"] == lt_ticker_pick), lt_ticker_pick)
+            st.session_state.selected_stock = {"symbol": lt_ticker_pick, "name": lt_name_pick, "exch": "NSE" if lt_ticker_pick.endswith(".NS") else "BSE"}
+            st.session_state.stock_dashboard_nav = SECTION_LABELS["Company analysis"]
+            st.rerun(scope="app")
+    else:
+        st.info("Abhi koi stock teeno fundamental filters + discount/oversold zone dono pass nahi kar raha. Market correction me ye list bhar sakti hai — thodi der baad Rescan karo.")
 
 elif selected_section == "My watchlist":
     st.subheader("My watchlist")
@@ -2470,6 +2928,10 @@ elif selected_section == "Scenarios & IPOs":
     )
 
 elif selected_section == "News":
+    # Market alerts first (NewsNow + Shock + sent-alerts log) so the user
+    # sees live updates here even with the phone busy; company news below.
+    render_news_alerts_section()
+    st.divider()
     st.subheader("Company news and explainable technical signals")
     news_options = {}
     for item in st.session_state.custom_holdings:

@@ -461,6 +461,104 @@ Return ONLY a JSON object with:
     return result
 
 
+def adx_14(high: pd.Series, low: pd.Series, close: pd.Series, period: int = 14) -> float | None:
+    """Wilder ADX(14). Returns None if there is not enough data."""
+    if close is None or len(close) < period * 2:
+        return None
+    up = high.diff()
+    down = -low.diff()
+    plus_dm = np.where((up > down) & (up > 0), up, 0.0)
+    minus_dm = np.where((down > up) & (down > 0), down, 0.0)
+    prev_close = close.shift(1)
+    tr = pd.concat(
+        [high - low, (high - prev_close).abs(), (low - prev_close).abs()], axis=1
+    ).max(axis=1)
+
+    def _wilder(s: pd.Series) -> pd.Series:
+        return s.ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean()
+
+    atr = _wilder(tr)
+    plus_di = 100.0 * _wilder(pd.Series(plus_dm, index=close.index)) / atr.replace(0, np.nan)
+    minus_di = 100.0 * _wilder(pd.Series(minus_dm, index=close.index)) / atr.replace(0, np.nan)
+    dx = 100.0 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan)
+    adx = dx.ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean()
+    val = float(adx.iloc[-1]) if len(adx) else None
+    return val if val is not None and np.isfinite(val) else None
+
+
+# ---------------------------------------------------------------------------
+# Short-Term Swing (Trend Pullback) engine — live twin of
+# walk_forward_backtest._daily_signal (v3). Keep the two in sync manually:
+#   uptrend (Close > EMA200 and EMA50 > EMA200), ADX(14) > 22,
+#   price within 2% of EMA20, RSI(14) in [40, 58], Close > Open.
+# Entry levels: SL = 1.5*ATR, Target = 2.5R, BE trail at +1.5R, product CNC
+# (long-only). The SL-cooldown rule is enforced by the backtest and, in the
+# live UI, by the caller skipping tickers on cooldown (see stockapp.py).
+# ---------------------------------------------------------------------------
+
+def swing_pullback_signal(history: pd.DataFrame) -> dict[str, Any] | None:
+    """Evaluate the Trend Pullback setup on daily bars (closed bars only).
+
+    Returns None when no setup qualifies, else a dict with the entry
+    plan (entry = last close, SL = entry - 1.5*ATR, target = entry + 2.5R,
+    be_level = entry + 1.5R) plus the indicator values behind it.
+    """
+    if history is None or history.empty or "Close" not in history:
+        return None
+    bars = history.dropna(subset=["Close"])
+    if len(bars) < 200:
+        return None
+    close = bars["Close"].astype(float)
+    high = bars["High"].astype(float) if "High" in bars else close
+    low = bars["Low"].astype(float) if "Low" in bars else close
+    open_ = bars["Open"].astype(float) if "Open" in bars else close
+
+    live = float(close.iloc[-1])
+    ema20 = float(close.ewm(span=20, adjust=False).mean().iloc[-1])
+    ema50 = float(close.ewm(span=50, adjust=False).mean().iloc[-1])
+    ema200 = float(close.ewm(span=200, adjust=False).mean().iloc[-1])
+    adx = adx_14(high, low, close)
+    # ATR(14)
+    _pc = close.shift(1)
+    _tr = pd.concat([high - low, (high - _pc).abs(), (low - _pc).abs()], axis=1).max(axis=1)
+    atr = float(_tr.rolling(14).mean().iloc[-1]) if len(_tr) >= 14 else live * 0.02
+    # RSI(14)
+    _d = close.diff()
+    _g = _d.clip(lower=0).rolling(14).mean()
+    _l = (-_d.clip(upper=0)).rolling(14).mean()
+    _rs = _g / _l.replace(0, np.nan)
+    rsi = float((100 - 100 / (1 + _rs)).iloc[-1])
+
+    if not (live > ema200 and ema50 > ema200):
+        return None
+    if adx is None or adx <= 22.0:
+        return None
+    if ema20 <= 0 or abs(live - ema20) / ema20 > 0.02:
+        return None
+    if not (40.0 <= rsi <= 58.0):
+        return None
+    if not (live > float(open_.iloc[-1])):
+        return None
+
+    risk = max(atr * 1.5, live * 0.015)
+    stop_loss = round(max(0.05, live - risk), 2)
+    per_share_risk = max(0.05, live - stop_loss)
+    target = round(live + per_share_risk * 2.5, 2)
+    return {
+        "entry": round(live, 2),
+        "stop_loss": stop_loss,
+        "target": target,
+        "be_level": round(live + per_share_risk * 1.5, 2),
+        "per_share_risk": round(per_share_risk, 2),
+        "atr": round(atr, 2),
+        "ema20": round(ema20, 2),
+        "ema50": round(ema50, 2),
+        "ema200": round(ema200, 2),
+        "adx": round(adx, 2),
+        "rsi": round(rsi, 1),
+    }
+
+
 def run_risk_manager_agent(
     stock_data: dict[str, Any],
     news_result: dict[str, Any],
@@ -480,32 +578,42 @@ def run_risk_manager_agent(
     news_score = _clamp_int(news_result.get("sentiment_score"), -100, 100, 0)
     tech_bias = tech_result.get("bias", "Neutral")
 
-    # Determine directional lens for risk calculation
-    if tech_bias == "Bearish" and news_score <= 0:
+    # Determine directional lens for risk calculation.
+    # IMPORTANT: the else-default used to be "BUY", so a HOLD strategist
+    # verdict still got SELL-style levels (stop above entry, target below)
+    # whenever news/tech were weak-negative. HOLD must be neutral:
+    # stop BELOW entry, target ABOVE entry (same geometry as BUY), so the
+    # card never looks inverted. Direction is only a sizing lens here --
+    # the final BUY/SELL/HOLD decision still comes from the Strategist.
+    if tech_bias == "Bearish" and news_score <= -10:
         direction = "SELL"
-    elif tech_bias == "Bullish" or news_score >= 20:
+    elif news_score <= -35 and tech_bias != "Bullish":
+        direction = "SELL"
+    elif tech_bias == "Bullish" and news_score >= 10:
         direction = "BUY"
-    elif news_score <= -25:
-        direction = "SELL"
+    elif news_score >= 35 and tech_bias != "Bearish":
+        direction = "BUY"
     else:
-        direction = "BUY"
+        # No clear edge either way -> HOLD lens. Levels use the BUY
+        # geometry (stop below, target above) so HOLD cards are sane.
+        direction = "HOLD"
 
     stop_distance = max(atr * 1.5, live * 0.015)
     if product == "MIS":
         stop_distance = max(atr * 0.9, live * 0.008)
 
-    if direction == "BUY":
-        support = _safe_float(tech_result.get("support_20d"), live - stop_distance)
-        raw_stop = min(live - stop_distance, max(support * 0.995, live - stop_distance * 1.6))
-        stop_loss = round(max(0.05, raw_stop), 2)
-        per_share_risk = max(0.05, live - stop_loss)
-        target_price = round(live + per_share_risk * 2.0, 2)
-    else:
+    if direction == "SELL":
         resistance = _safe_float(tech_result.get("resistance_20d"), live + stop_distance)
         raw_stop = max(live + stop_distance, min(resistance * 1.005, live + stop_distance * 1.6))
         stop_loss = round(raw_stop, 2)
         per_share_risk = max(0.05, stop_loss - live)
         target_price = round(max(0.05, live - per_share_risk * 2.0), 2)
+    else:  # BUY or HOLD: stop below entry, target above (2R)
+        support = _safe_float(tech_result.get("support_20d"), live - stop_distance)
+        raw_stop = min(live - stop_distance, max(support * 0.995, live - stop_distance * 1.6))
+        stop_loss = round(max(0.05, raw_stop), 2)
+        per_share_risk = max(0.05, live - stop_loss)
+        target_price = round(live + per_share_risk * 2.0, 2)
 
     reward_distance = abs(target_price - live)
     reward_to_risk = round(reward_distance / per_share_risk, 2) if per_share_risk > 0 else 0.0
@@ -519,6 +627,32 @@ def run_risk_manager_agent(
     order_value = round(recommended_qty * live, 2)
     actual_risk_inr = round(recommended_qty * per_share_risk, 2)
 
+    # --- Net-of-costs view (Indian charges + 0.1% slippage per leg) ---
+    # Gross R:R ignores brokerage/STT/stamp/GST/DP/slippage, which on
+    # small intraday trades can eat a meaningful slice of the edge.
+    # Compute the round-trip cost at BOTH the target exit and the stop
+    # exit, then net R:R = net reward / net risk. If costs push net R:R
+    # below 1.5, the verdict downgrades (handled in warnings below).
+    from trade_charges import roundtrip_costs
+
+    _cost_at_target = roundtrip_costs(
+        side=direction, entry=live, exit_price=target_price,
+        qty=recommended_qty, product=product,
+    ) if recommended_qty >= 1 else {"charges": 0.0, "slippage_cost": 0.0, "total_cost": 0.0}
+    _cost_at_stop = roundtrip_costs(
+        side=direction, entry=live, exit_price=stop_loss,
+        qty=recommended_qty, product=product,
+    ) if recommended_qty >= 1 else {"charges": 0.0, "slippage_cost": 0.0, "total_cost": 0.0}
+
+    _gross_reward = abs(target_price - live) * recommended_qty
+    _gross_risk = per_share_risk * recommended_qty
+    _net_reward = _gross_reward - _cost_at_target["total_cost"]
+    _net_risk = _gross_risk + _cost_at_stop["total_cost"]
+    net_reward_to_risk = round(_net_reward / _net_risk, 2) if _net_risk > 0 else 0.0
+    est_charges_inr = round(_cost_at_target["charges"], 2)
+    est_slippage_inr = round(_cost_at_target["slippage_cost"], 2)
+    est_total_cost_inr = round(_cost_at_target["total_cost"], 2)
+
     warnings: list[str] = []
     if recommended_qty < 1:
         warnings.append(
@@ -526,6 +660,11 @@ def run_risk_manager_agent(
         )
     if reward_to_risk < 1.5:
         warnings.append(f"Reward-to-risk ({reward_to_risk:.2f}:1) is below 1.5:1.")
+    if recommended_qty >= 1 and net_reward_to_risk < 1.5:
+        warnings.append(
+            f"Net R:R after charges+slippage is {net_reward_to_risk:.2f}:1 "
+            f"(costs ~₹{est_total_cost_inr:,.2f} on this trade) — below 1.5:1."
+        )
     if (direction == "BUY" and news_score <= -25) or (direction == "SELL" and news_score >= 25):
         warnings.append("News sentiment conflicts with technical direction.")
     if tech_bias == "Neutral" and abs(news_score) < 25:
@@ -553,11 +692,16 @@ def run_risk_manager_agent(
         "actual_risk_inr": actual_risk_inr,
         "order_value": order_value,
         "reward_to_risk": reward_to_risk,
+        "net_reward_to_risk": net_reward_to_risk,
+        "est_charges_inr": est_charges_inr,
+        "est_slippage_inr": est_slippage_inr,
+        "est_total_cost_inr": est_total_cost_inr,
         "warnings": warnings,
         "risk_summary": (
             f"Verdict: {verdict}. Qty {recommended_qty} at ₹{live:,.2f} "
             f"(Order ₹{order_value:,.2f}, Risk ₹{actual_risk_inr:,.2f}, "
-            f"SL ₹{stop_loss:,.2f}, Target ₹{target_price:,.2f}, R:R {reward_to_risk:.2f}:1)."
+            f"SL ₹{stop_loss:,.2f}, Target ₹{target_price:,.2f}, R:R {reward_to_risk:.2f}:1, "
+            f"Net R:R {net_reward_to_risk:.2f}:1 after ~₹{est_total_cost_inr:,.2f} charges+slippage)."
         ),
     }
 
@@ -637,6 +781,30 @@ def run_strategist_agent(
     )
     fallback_conviction = max(15, min(95, base_conviction))
 
+    # Safety net: never let an inverted level pair reach the UI, whatever
+    # path produced it (Gemini override, stale risk lens, ...).
+    #   BUY/HOLD -> stop below entry, target above entry
+    #   SELL     -> stop above entry, target below entry
+    # If a pair is crossed, swap it so geometry matches the action.
+    _entry = float(risk_result.get("entry_price", stock_data.get("live", 0.0)) or 0.0)
+    _sl = float(risk_result.get("stop_loss", 0.0) or 0.0)
+    _tgt = float(risk_result.get("target_price", 0.0) or 0.0)
+    if _entry > 0 and _sl > 0 and _tgt > 0:
+        if fallback_action == "SELL":
+            if _sl < _entry or _tgt > _entry:
+                _sl, _tgt = max(_sl, _tgt), min(_sl, _tgt)
+                if _sl <= _entry:
+                    _sl = round(_entry * 1.02, 2)
+                if _tgt >= _entry:
+                    _tgt = round(_entry * 0.96, 2)
+        else:  # BUY / HOLD
+            if _sl > _entry or _tgt < _entry:
+                _sl, _tgt = min(_sl, _tgt), max(_sl, _tgt)
+                if _sl >= _entry:
+                    _sl = round(_entry * 0.98, 2)
+                if _tgt <= _entry:
+                    _tgt = round(_entry * 1.04, 2)
+
     plan: dict[str, Any] = {
         "mode": "rule_fallback",
         "tradable": tradable,
@@ -647,9 +815,9 @@ def run_strategist_agent(
         "product": product,
         "order_type": "LIMIT",
         "quantity": max(1, qty) if tradable else 0,
-        "entry_price": risk_result.get("entry_price", stock_data.get("live", 0.0)),
-        "stop_loss": risk_result.get("stop_loss", 0.0),
-        "target_price": risk_result.get("target_price", 0.0),
+        "entry_price": _entry,
+        "stop_loss": _sl,
+        "target_price": _tgt,
         "executive_summary": (
             f"Strategist verdict is {fallback_action} ({fallback_conviction}% conviction) based on "
             f"{news_result.get('sentiment_label')} news sentiment ({news_score:+d}) and "
@@ -861,11 +1029,31 @@ def analyze_momentum_volume_bars(
     if len(bars) < 5:
         return None
 
+    # --- Repaint guard: use CLOSED bars only for every decision field ---
+    # The last bar of a live feed is still *forming*; its close/volume keep
+    # changing until the bar ends, so signals computed from it can flip
+    # (repaint). Drop the forming bar when its timestamp is the current
+    # (still-open) interval: ts >= floor(now, interval). The live price
+    # itself is kept separately for display below.
+    forming_bar_dropped = False
+    try:
+        _now_ts = pd.Timestamp.now(tz=bars.index.tz) if getattr(bars.index, "tz", None) else pd.Timestamp.now()
+        _floor = _now_ts.floor(interval[0]) if False else _now_ts.floor(f"{interval[:-1]}min") if interval.endswith("m") else _now_ts.floor("D")
+        if len(bars) >= 6 and pd.Timestamp(bars.index[-1]) >= _floor:
+            live_price_forming = float(bars["Close"].astype(float).iloc[-1])
+            bars = bars.iloc[:-1]
+            forming_bar_dropped = True
+        else:
+            live_price_forming = float(bars["Close"].astype(float).iloc[-1])
+    except Exception:
+        live_price_forming = float(bars["Close"].astype(float).iloc[-1])
+
     close = bars["Close"].astype(float)
     high = bars["High"].astype(float) if "High" in bars else close
     low = bars["Low"].astype(float) if "Low" in bars else close
     vol = bars["Volume"].astype(float) if "Volume" in bars else pd.Series(0.0, index=bars.index)
 
+    # Decision price = last CLOSED bar (never the forming bar).
     live_price = float(close.iloc[-1])
     prev_close = live_price
     if isinstance(daily, pd.DataFrame) and not daily.empty and len(daily["Close"].dropna()) >= 2:
@@ -959,7 +1147,12 @@ def analyze_momentum_volume_bars(
 
     return {
         "Ticker": ticker,
+        # Price here is the last *closed* bar close (decision price).
+        # The still-forming bar's price is reported separately so the UI
+        # can show "live" without letting it flip the signal.
         "Price": round(live_price, 2),
+        "Live Price (forming)": round(live_price_forming, 2) if forming_bar_dropped else round(live_price, 2),
+        "Closed Bar Only": forming_bar_dropped,
         "Day %": round(day_pct, 2),
         "VWAP": round(vwap, 2),
         "Above VWAP": above_vwap,

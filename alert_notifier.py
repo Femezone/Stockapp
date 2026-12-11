@@ -545,51 +545,62 @@ def classify_market_news(title: str) -> dict[str, Any] | None:
     }
 
 
+def _short_text(text: Any, limit: int = 180) -> str:
+    """One-line, mobile-friendly trim for Telegram/WhatsApp alerts."""
+    clean = " ".join(str(text or "").split())
+    if len(clean) <= limit:
+        return clean
+    return clean[: max(0, limit - 1)].rstrip() + "…"
+
+
 def format_market_shock_alert(shock: dict[str, Any], headlines: list[str] | None = None) -> str:
-    """Format a market crash/surge alert for Telegram and WhatsApp."""
+    """Format a market crash/surge alert for Telegram and WhatsApp (mobile-first)."""
     kind = shock.get("kind", "MOVE")
     emoji = "🔴" if kind == "CRASH" else "🟢"
-    title = "MARKET CRASH ALERT" if kind == "CRASH" else "MARKET SURGE ALERT"
+    title = "MARKET CRASH" if kind == "CRASH" else "MARKET SURGE"
     lines = [
-        f"{emoji} {title} | {shock.get('index', '')} {shock.get('change_pct', 0):+.2f}%",
-        f"Time: {now_ist().strftime('%d %b %Y, %H:%M IST')}",
+        f"{emoji} {title} — {shock.get('index', '')} {shock.get('change_pct', 0):+.2f}%",
+        f"🕐 {now_ist().strftime('%d %b, %I:%M %p IST')}",
         "",
-        "Indices now:",
+        "📊 Indices:",
     ]
     for label, (price, pct) in (shock.get("all") or {}).items():
-        lines.append(f"- {label}: {price:,.2f} ({pct:+.2f}%)")
+        lines.append(f"• {label}: {price:,.2f} ({pct:+.2f}%)")
     if headlines:
         lines.append("")
-        lines.append("Top headlines:")
-        for h in headlines[:3]:
-            lines.append(f"- {h}")
+        lines.append("📰 Top khabar:")
+        for h in headlines[:2]:
+            lines.append(f"• {_short_text(h, 120)}")
     lines.append("")
+    lines.append("🎯 Action:")
     if kind == "CRASH":
-        lines.append("Decision hint: naya buy roko, existing holdings ke support/stop-loss check karo. Panic me sell bhi mat karo — pehle support aur news verify karo.")
+        lines.append("• Naya buy roko — pehle holdings ka support/SL check karo")
+        lines.append("• Panic sell mat karo; support tootne par hi exit socho")
     else:
-        lines.append("Decision hint: momentum strong hai — sirf confirmed breakouts me hi entry socho, overextended stocks chase mat karo.")
+        lines.append("• Sirf confirmed breakout par entry socho")
+        lines.append("• Overextended stock chase mat karo")
     return "\n".join(lines)
 
 
 def format_news_alert(classified: dict[str, Any], title: str, publisher: str = "") -> str:
-    """Format a breaking-news alert with impact + suggested action."""
+    """Format a breaking-news alert: headline first, then impact + action (mobile-first)."""
     sentiment = classified.get("sentiment", "Neutral")
     emoji = {"Negative": "🔴", "Positive": "🟢"}.get(sentiment, "🟡")
+    topic = classified.get("topic", "Market News")
+    impact = _short_text(classified.get("impact", ""), 170)
+    action = _short_text(classified.get("action", ""), 170)
     lines = [
-        f"{emoji} BREAKING ({sentiment.upper()}) | {classified.get('topic', 'Market News')}",
-        f"Time: {now_ist().strftime('%d %b %Y, %H:%M IST')}",
+        f"{emoji} {sentiment.upper()} NEWS — {topic}",
+        f"🕐 {now_ist().strftime('%d %b, %I:%M %p IST')}" + (f" • {publisher}" if publisher else ""),
         "",
-        f"Khabar: {title}",
+        f"📰 {_short_text(title, 220)}",
     ]
-    if publisher:
-        lines.append(f"Source: {publisher}")
-    lines += [
-        "",
-        f"Asar (Impact): {classified.get('impact', '')}",
-        f"Action hint: {classified.get('action', '')}",
-        "",
-        "Note: ye rule-based early flag hai — khabar verify karke, chart/support dekh ke hi decision lo.",
-    ]
+    if impact:
+        lines += ["", f"🎯 Asar: {impact}"]
+    if action:
+        lines.append(f"✅ Action: {action}")
+    lines.append("")
+    lines.append("⚠️ Early flag hai — verify karke, chart/support dekh ke hi decision lo.")
     return "\n".join(lines)
 
 
@@ -599,66 +610,89 @@ def format_premarket_briefing(
     *,
     top_movers: list[dict[str, Any]] | None = None,
 ) -> str:
-    """Format the pre-market (08:30-09:15 IST) briefing for WhatsApp/Telegram."""
+    """Format the pre-market (08:30-09:15 IST) briefing for WhatsApp/Telegram (mobile-first)."""
     lines = [
-        "🌅 PRE-MARKET BRIEFING — aaj market khulne se pehle",
-        f"Time: {now_ist().strftime('%d %b %Y, %H:%M IST')}",
+        "🌅 PRE-MARKET — aaj ka plan",
+        f"🕐 {now_ist().strftime('%d %b, %I:%M %p IST')}",
         "",
-        "Indices (kal ke close / aaj ke cues):",
+        "📊 Indices (pichhla close):",
     ]
     for label, snap in (indices or {}).items():
         if snap:
             chg = snap.get("change_pct")
             lines.append(
-                f"- {label}: {float(snap.get('price') or 0):,.2f} "
+                f"• {label}: {float(snap.get('price') or 0):,.2f} "
                 f"({('+%.2f%%' % chg) if chg is not None else '—'})"
             )
         else:
-            lines.append(f"- {label}: data unavailable")
+            lines.append(f"• {label}: data unavailable")
     lines.append("")
-    lines.append("Badi khabrein (raat bhar ki):")
+    lines.append("📰 Raat bhar ki badi khabrein:")
     shown = 0
-    for item in (breaking or [])[:6]:
+    for item in (breaking or [])[:4]:
         sent = item.get("sentiment", "")
         emoji = {"Negative": "🔴", "Positive": "🟢"}.get(sent, "🟡")
         lines.append(
-            f"{emoji} [{item.get('topic', 'News')}/{sent}] {item.get('Title', '')} — {item.get('Publisher', '')}"
+            f"{emoji} {_short_text(item.get('Title', ''), 130)}"
         )
         shown += 1
     if not shown:
-        lines.append("- Koi badi market-moving khabar nahi mili.")
+        lines.append("• Koi badi market-moving khabar nahi mili.")
     if top_movers:
         lines.append("")
-        lines.append("Kal ke top movers (watchlist):")
+        lines.append("🔥 Kal ke top movers:")
         for row in top_movers[:5]:
             lines.append(
-                f"- {row.get('Ticker', '')}: {float(row.get('Price', 0) or 0):,.2f} "
+                f"• {row.get('Ticker', '')}: {float(row.get('Price', 0) or 0):,.2f} "
                 f"({float(row.get('Day %', 0) or 0):+.2f}%) — {row.get('Setup', '')}"
             )
     lines.append("")
-    lines.append("Plan: khabar wale sectors pehle check karo → support/VWAP dekho → tabhi entry/exit. Panic decision mat lo.")
+    lines.append("🎯 Plan: khabar wale sectors pehle dekho → support/VWAP par hi entry/exit socho. Panic decision nahi.")
     return "\n".join(lines)
 
 
 def format_trade_alert(bundle: dict[str, Any], execution_status: str = "Signal Alert Only") -> str:
-    """Format a concise multi-agent trade alert for Telegram and WhatsApp."""
+    """Format a concise, mobile-first multi-agent trade alert.
+
+    Top block is Zerodha/Kite-ready: the user reads Telegram, opens Kite,
+    and copies symbol/qty/entry/SL/target without scrolling. Detail
+    (news/momentum/risk notes) follows below for those who want it.
+    """
     plan = bundle.get("strategist") or {}
     news = bundle.get("news") or {}
     tech = bundle.get("technical") or {}
     risk = bundle.get("risk") or {}
     momentum = bundle.get("momentum") or {}
 
+    action = str(plan.get("action", "HOLD") or "HOLD").upper()
+    symbol = plan.get("tradingsymbol", bundle.get("ticker", ""))
+    exchange = plan.get("exchange", "NSE")
+    product = plan.get("product", "CNC")
+    order_type = plan.get("order_type", "LIMIT")
+    qty = risk.get("recommended_qty", 0)
+    entry = float(plan.get("entry_price", 0) or 0)
+    stop_loss = float(plan.get("stop_loss", 0) or 0)
+    target = float(plan.get("target_price", 0) or 0)
+    per_share_risk = float(risk.get("per_share_risk", 0) or 0)
+    if not per_share_risk and entry and stop_loss:
+        per_share_risk = abs(entry - stop_loss)
+    net_rr = risk.get("net_reward_to_risk", risk.get("reward_to_risk", 0))
+    emoji = "🟢" if action == "BUY" else ("🔴" if action == "SELL" else "🟡")
+
     lines = [
-        f"UNISYNC AI TRADE ALERT | {plan.get('action', 'HOLD')} {plan.get('exchange', 'NSE')}:{plan.get('tradingsymbol', bundle.get('ticker', ''))}",
-        f"Time: {now_ist().strftime('%d %b %Y, %H:%M IST')}",
-        f"Price: INR {bundle.get('live', 0):,.2f} ({bundle.get('pct', 0):+.2f}%)",
+        f"{emoji} UNISYNC SIGNAL — {action} {symbol} ({product})",
+        "",
+        f"📱 Zerodha/Kite mein ye daalo:",
+        f"   {exchange}:{symbol} | {product} | {order_type}",
+        f"   Qty: {qty} | Entry: ₹{entry:,.2f}",
+        f"   SL: ₹{stop_loss:,.2f} | Target: ₹{target:,.2f}",
+        f"   Risk/share: ₹{per_share_risk:,.2f} | Total risk: ₹{risk.get('actual_risk_inr', 0):,.2f}",
+        f"   Net R:R (charges ke baad): {net_rr:.2f}:1 (est. cost ₹{risk.get('est_total_cost_inr', 0):,.2f})",
+        "",
+        f"Time: {now_ist().strftime('%d %b %Y, %H:%M IST')} | Live: ₹{bundle.get('live', 0):,.2f} ({bundle.get('pct', 0):+.2f}%)",
         f"Conviction: {plan.get('conviction', 0)}% | Risk Verdict: {risk.get('verdict', 'CAUTION')}",
         "",
-        f"Order Plan ({plan.get('product', 'CNC')} / {plan.get('order_type', 'LIMIT')}):",
-        f"- Qty: {risk.get('recommended_qty', 0)} sh | Entry: INR {plan.get('entry_price', 0):,.2f}",
-        f"- Stop-Loss: INR {plan.get('stop_loss', 0):,.2f} | Target: INR {plan.get('target_price', 0):,.2f}",
-        f"- Max Risk: INR {risk.get('actual_risk_inr', 0):,.2f} | R:R: {risk.get('reward_to_risk', 0):.2f}:1",
-        "",
+        "Detail:",
         f"1) News & Sentiment: {news.get('sentiment_label', 'Neutral')} ({news.get('sentiment_score', 0):+d})",
         f"   {news.get('summary', '')}",
         f"2) Momentum & Volume: {tech.get('bias', 'Neutral')} | Vol {momentum.get('volume_ratio', tech.get('vol_ratio', 1.0)):.2f}x | {momentum.get('breakout_signal', tech.get('rule_signal', ''))}",
@@ -666,6 +700,7 @@ def format_trade_alert(bundle: dict[str, Any], execution_status: str = "Signal A
     ]
     if risk.get("warnings"):
         lines.append(f"Risk Notes: {'; '.join(risk['warnings'][:2])}")
+    lines.append("Note: signal sirf information hai — Kite app mein live price check karke hi order karo.")
     return "\n".join(lines)
 
 
