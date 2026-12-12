@@ -1672,6 +1672,12 @@ if _pending_nav:
     st.session_state.selected_stock = _pending_nav
     st.session_state.stock_search_results = []
     st.session_state.stock_dashboard_nav = SECTION_LABELS["Company analysis"]
+    # Company Analysis dropdown bhi usi stock par set karo, warna page
+    # purani yaad ki hui value (aksar RELIANCE) par land hota hai
+    _pend_sym = _pending_nav.get("symbol") if isinstance(_pending_nav, dict) else None
+    if _pend_sym:
+        st.session_state.pop("analysis_ticker", None)
+        st.session_state["analysis_ticker"] = _pend_sym
 
 selected_label = st.sidebar.radio(
     "📊 Dashboard",
