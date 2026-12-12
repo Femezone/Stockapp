@@ -2880,7 +2880,7 @@ elif selected_section == "My watchlist":
         st.session_state.wl_active_idx = 0
     if not (0 <= st.session_state.wl_active_idx < len(_wl_names)):
         st.session_state.wl_active_idx = 0
-    _bar_cols = st.columns([1] * len(_wl_names) + [0])[:len(_wl_names)]
+    _bar_cols = st.columns([1] * len(_wl_names))
     for _bi, _bn in enumerate(_wl_names):
         _cnt = len(st.session_state.watchlists.get(_bn, []))
         _is_active = _bi == st.session_state.wl_active_idx
