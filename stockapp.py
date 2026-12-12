@@ -2908,7 +2908,7 @@ elif selected_section == "My watchlist":
         _is_editing = st.session_state.get("wl_edit_idx") == _bi
         with _bar[_bi]:
             with st.container(border=True):
-                _name_col, _pen_col = st.columns([2.6, 0.8], gap="small", vertical_alignment="center")
+                _name_col, _pen_col = st.columns([2.1, 1.1], gap="small", vertical_alignment="center")
                 with _name_col:
                     if _is_editing:
                         st.text_input(
@@ -2941,7 +2941,7 @@ elif selected_section == "My watchlist":
                         if st.button("✕", key=f"wl_rename_cancel_{_bi}"):
                             st.session_state.wl_edit_idx = None
                             st.rerun()
-                    elif st.button("✎", key=f"wl_pencil_{_bi}", width="stretch"):
+                    elif st.button("Edit", icon=":material/edit:", key=f"wl_pencil_{_bi}", width="stretch"):
                         st.session_state.wl_active_idx = _bi
                         st.session_state.wl_edit_idx = _bi
                         st.rerun()
@@ -2954,12 +2954,15 @@ elif selected_section == "My watchlist":
     if True:
         with st.container():
             _items = st.session_state.watchlists.get(_wname, [])
-            # --- Ek line: Search | Result dropdown | ➕ Add ---
-            _q_col, _r_col, _add_col = st.columns([2.2, 2.2, 0.7], gap="small", vertical_alignment="bottom")
-            with _q_col:
+            # --- Add stock (Portfolio "Find stocks" style, short) ---
+            _find_col, _search_col = st.columns([1.15, 1.85], gap="small", vertical_alignment="bottom")
+            with _find_col:
+                st.markdown("**Add stock**")
+                st.caption("Type at least 3 characters")
+            with _search_col:
                 _query = st.text_input(
-                    "Stock search karo", key=f"wl_search_{_wname}",
-                    placeholder="Naam ya ticker (min 3 akshar)...",
+                    "Company or ticker", key=f"wl_search_{_wname}",
+                    placeholder="e.g. Reliance, TCS, INFY",
                     label_visibility="collapsed",
                 )
             _found = []
@@ -2969,104 +2972,100 @@ elif selected_section == "My watchlist":
                 except Exception as exc:
                     st.warning(f"Search unavailable ({type(exc).__name__}).")
             _chosen = None
-            with _r_col:
-                if _found:
-                    _labels = {f"{f['name']} ({f['symbol']})": f for f in _found}
-                    _pick = st.selectbox(
-                        "Result", list(_labels), key=f"wl_pick_{_wname}",
-                        label_visibility="collapsed",
-                    )
+            if _found:
+                _labels = {f"{f['name']} ({f['symbol']})": f for f in _found}
+                _r_col, _add_col = st.columns([2.4, 0.8], gap="small", vertical_alignment="bottom")
+                with _r_col:
+                    _pick = st.selectbox("Result", list(_labels), key=f"wl_pick_{_wname}", label_visibility="collapsed")
                     _chosen = _labels.get(_pick)
-                else:
-                    st.selectbox(
-                        "Result", ["— pehle search karo —"], key=f"wl_pick_empty_{_wname}",
-                        label_visibility="collapsed", disabled=True,
-                    )
-            with _add_col:
-                if st.button("➕", key=f"wl_add_btn_{_wname}", disabled=_chosen is None, width="stretch"):
-                    if all(i.get("symbol") != _chosen["symbol"] for i in _items):
-                        _items.append(dict(_chosen))
-                        if _wl_save():
-                            st.success(f"{_chosen['symbol']} → {_wname}")
-                            st.rerun()
-                    else:
-                        st.info(f"{_chosen['symbol']} pehle se {_wname} mein hai.")
-            if _query and len(_query.strip()) >= 3 and not _found:
-                st.caption("Koi NSE/BSE stock nahi mila — naam sahi likho.")
+                with _add_col:
+                    if st.button("Add", key=f"wl_add_btn_{_wname}", disabled=_chosen is None, width="stretch"):
+                        if all(i.get("symbol") != _chosen["symbol"] for i in _items):
+                            _items.append(dict(_chosen))
+                            if _wl_save():
+                                st.success(f"{_chosen['symbol']} -> {_wname}")
+                                st.rerun()
+                        else:
+                            st.info(f"{_chosen['symbol']} pehle se {_wname} mein hai.")
+            elif _query and len(_query.strip()) >= 3:
+                st.caption("No NSE/BSE stock found.")
 
-            # --- Stock dropdown (filter) | Filter | Sort — ek line ---
-            _f_drop, _f_mode, _f_sort = st.columns([1.6, 1.3, 1.3], gap="small", vertical_alignment="bottom")
-            _stock_opts = ["All"] + [i.get("symbol") for i in _items if i.get("symbol")]
-            with _f_drop:
-                _f_pick = st.selectbox(
-                    "Stock", _stock_opts, key=f"wl_filter_stock_{_wname}",
-                )
-            _f_query = "" if _f_pick == "All" else _f_pick
-            with _f_mode:
-                _f_filter = st.selectbox(
-                    "Filter", ["All", "▲ Gainers (Day+)", "▼ Losers (Day−)", "▲ Bullish pattern"],
-                    key=f"wl_filter_mode_{_wname}",
-                )
-            with _f_sort:
-                _f_sort_by = st.selectbox(
-                    "Sort", ["Day % (high→low)", "Week %", "Month %", "Price", "Name A–Z"],
-                    key=f"wl_sort_{_wname}",
-                )
-
-            st.divider()
-            # --- Rows data + filter/sort (Table ya Cards dono isi par) ---
-            if not _items:
-                st.info(f"{_wname} khaali hai — pehla stock add karo upar se.")
-                _rows = []
-            else:
-                _rows = []
-                for _stock in _items:
-                    _price, _day, _week, _month, _pat = _wl_metrics(_stock)
-                    _rows.append({
-                        "stock": _stock, "sym": _stock.get("symbol", ""),
-                        "name": _stock.get("name") or _stock.get("symbol", ""),
-                        "price": _price, "day": _day, "week": _week,
-                        "month": _month, "pattern": _pat,
+            # --- Filter + table ek hi bordered box me ---
+            with st.container(border=True):
+                _csv_rows = []
+                for _i in _items:
+                    _m = _wl_metrics(_i)
+                    _csv_rows.append({
+                        "Symbol": _i.get("symbol"), "Company": _i.get("name") or _i.get("symbol"),
+                        "Price": _m[0], "Day %": _m[1], "Week %": _m[2],
+                        "Month %": _m[3], "Pattern": _m[4],
                     })
-                _fq = (_f_query or "").strip().lower()
-                if _fq:
-                    _rows = [r for r in _rows if _fq in r["sym"].lower() or _fq in r["name"].lower()]
-                if _f_filter == "▲ Gainers (Day+)":
-                    _rows = [r for r in _rows if r["day"] is not None and r["day"] > 0]
-                elif _f_filter == "▼ Losers (Day−)":
-                    _rows = [r for r in _rows if r["day"] is not None and r["day"] < 0]
-                elif _f_filter == "▲ Bullish pattern":
-                    _rows = [r for r in _rows if "Bullish" in r["pattern"]]
-                _sort_key = {
-                    "Day % (high→low)": lambda r: (r["day"] is None, -(r["day"] or 0)),
-                    "Week %": lambda r: (r["week"] is None, -(r["week"] or 0)),
-                    "Month %": lambda r: (r["month"] is None, -(r["month"] or 0)),
-                    "Price": lambda r: (r["price"] is None, -(r["price"] or 0)),
-                    "Name A–Z": lambda r: r["name"].lower(),
-                }.get(_f_sort_by, lambda r: (r["day"] is None, -(r["day"] or 0)))
-                _rows.sort(key=_sort_key)
-                if _fq or _f_filter != "All":
-                    st.caption(f"{len(_rows)} / {len(_items)} stocks dikh rahe hain (filter laga hai).")
+                _csv_df = pd.DataFrame(_csv_rows)
+                # --- Stock dropdown (filter) | Filter | Sort — ek line ---
+                _f_drop, _f_mode, _f_sort, _f_dl = st.columns([1.5, 1.2, 1.2, 0.55], gap="small", vertical_alignment="bottom")
+                _stock_opts = ["All"] + [i.get("symbol") for i in _items if i.get("symbol")]
+                with _f_drop:
+                    _f_pick = st.selectbox(
+                        "Stock", _stock_opts, key=f"wl_filter_stock_{_wname}",
+                    )
+                _f_query = "" if _f_pick == "All" else _f_pick
+                with _f_mode:
+                    _f_filter = st.selectbox(
+                        "Filter", ["All", "▲ Gainers (Day+)", "▼ Losers (Day−)", "▲ Bullish pattern"],
+                        key=f"wl_filter_mode_{_wname}",
+                    )
+                with _f_sort:
+                    _f_sort_by = st.selectbox(
+                        "Sort", ["Day % (high→low)", "Week %", "Month %", "Price", "Name A–Z"],
+                        key=f"wl_sort_{_wname}",
+                    )
 
-            # --- Excel-grid table (vertical dividers) + 👁/✕ icons + ⬇ CSV ---
-            if _items and _rows:
-                _csv_df = pd.DataFrame([{
-                    "Symbol": _r["sym"], "Company": _r["name"],
-                    "Price": _r["price"], "Day %": _r["day"],
-                    "Week %": _r["week"], "Month %": _r["month"],
-                    "Pattern": _r["pattern"],
-                } for _r in _rows])
-                _dl_col, _sp_col = st.columns([1, 4], gap="small")
-                with _dl_col:
+                with _f_dl:
                     st.download_button(
-                        "Download CSV", data=_csv_df.to_csv(index=False).encode("utf-8"),
+                        "↓ CSV", data=_csv_df.to_csv(index=False).encode("utf-8"),
                         file_name=f"{_wname.replace(' ', '_').lower()}.csv",
                         mime="text/csv", key=f"wl_csv_{_wname}", width="stretch",
                     )
-                _spec = [1.05, 2.3, 1.05, 0.9, 0.9, 0.9, 1.15, 0.42, 0.42]
-                _div = ("border-left:1px solid #e5e7eb;padding-left:8px;"
+                st.divider()
+                # --- Rows data + filter/sort (Table ya Cards dono isi par) ---
+                if not _items:
+                    st.info(f"{_wname} khaali hai — pehla stock add karo upar se.")
+                    _rows = []
+                else:
+                    _rows = []
+                    for _stock in _items:
+                        _price, _day, _week, _month, _pat = _wl_metrics(_stock)
+                        _rows.append({
+                            "stock": _stock, "sym": _stock.get("symbol", ""),
+                            "name": _stock.get("name") or _stock.get("symbol", ""),
+                            "price": _price, "day": _day, "week": _week,
+                            "month": _month, "pattern": _pat,
+                        })
+                    _fq = (_f_query or "").strip().lower()
+                    if _fq:
+                        _rows = [r for r in _rows if _fq in r["sym"].lower() or _fq in r["name"].lower()]
+                    if _f_filter == "▲ Gainers (Day+)":
+                        _rows = [r for r in _rows if r["day"] is not None and r["day"] > 0]
+                    elif _f_filter == "▼ Losers (Day−)":
+                        _rows = [r for r in _rows if r["day"] is not None and r["day"] < 0]
+                    elif _f_filter == "▲ Bullish pattern":
+                        _rows = [r for r in _rows if "Bullish" in r["pattern"]]
+                    _sort_key = {
+                        "Day % (high→low)": lambda r: (r["day"] is None, -(r["day"] or 0)),
+                        "Week %": lambda r: (r["week"] is None, -(r["week"] or 0)),
+                        "Month %": lambda r: (r["month"] is None, -(r["month"] or 0)),
+                        "Price": lambda r: (r["price"] is None, -(r["price"] or 0)),
+                        "Name A–Z": lambda r: r["name"].lower(),
+                    }.get(_f_sort_by, lambda r: (r["day"] is None, -(r["day"] or 0)))
+                    _rows.sort(key=_sort_key)
+                    if _fq or _f_filter != "All":
+                        st.caption(f"{len(_rows)} / {len(_items)} stocks dikh rahe hain (filter laga hai).")
+
+                # --- Excel-grid table (vertical dividers) + 👁/✕ icons + ⬇ CSV ---
+                if _items and _rows:
+                    _spec = [1.0, 2.0, 1.0, 0.85, 0.85, 0.85, 1.1, 0.62, 0.52]
+                    _div = ("border-left:1px solid #e5e7eb;padding-left:8px;"
                         "min-height:1.4em")
-                with st.container(border=True):
                     _hcols = st.columns(_spec, gap="small")
                     for _hc, _hl in zip(
                         _hcols,
@@ -3134,8 +3133,8 @@ elif selected_section == "My watchlist":
                                 st.session_state.wl_del_pending = _sym
                                 st.rerun()
                         st.markdown("<hr style='margin:4px 0'>", unsafe_allow_html=True)
-            elif _items and not _rows:
-                st.info("Is filter par koi stock nahi mil raha — filter badlo ya stock dropdown saaf karo.")
+                elif _items and not _rows:
+                    st.info("Is filter par koi stock nahi mil raha — filter badlo ya stock dropdown saaf karo.")
 
 elif selected_section == "Market leaders":
     st.subheader("Market leaders")
