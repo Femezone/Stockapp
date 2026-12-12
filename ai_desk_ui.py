@@ -1130,7 +1130,8 @@ def render_ai_trading_desk(
 
     universe_options = list(dict.fromkeys(
         ([selected["symbol"]] if selected else [])
-        + [item["symbol"] for item in (st.session_state.get("watchlists") or {}).get("🚀 Discovery", []) if isinstance(item, dict) and item.get("symbol")]
+        + [item["symbol"] for item in (st.session_state.get("watchlists") or {}).get("" \
+        " Discovery", []) if isinstance(item, dict) and item.get("symbol")]
         + [item["symbol"] for item in st.session_state.get("personal_watchlist", []) if item.get("symbol")]
         + [item["ticker"] for item in st.session_state.get("custom_holdings", []) if item.get("ticker")]
         + list(DEFAULT_SCAN_UNIVERSE)
@@ -1314,7 +1315,7 @@ def render_ai_trading_desk(
     with t_risk:
         bundles = st.session_state.ai_candidate_bundles
         if not bundles:
-            st.info("Run **Run 3-Agent Scan & Risk Manager** above to generate risk-sized trade plans and alerts.")
+            st.info("No scan results yet.")
         else:
             cand_labels = {
                 f"{b['strategist']['action']} · {b['ticker']} (Conv {b['strategist']['conviction']}%, {b['risk']['verdict']})": idx
