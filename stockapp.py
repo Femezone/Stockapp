@@ -2908,7 +2908,7 @@ elif selected_section == "My watchlist":
         _is_editing = st.session_state.get("wl_edit_idx") == _bi
         with _bar[_bi]:
             with st.container(border=True):
-                _name_col, _pen_col = st.columns([2.4, 1], gap="small", vertical_alignment="center")
+                _name_col, _pen_col = st.columns([2.6, 0.8], gap="small", vertical_alignment="center")
                 with _name_col:
                     if _is_editing:
                         st.text_input(
@@ -2918,6 +2918,7 @@ elif selected_section == "My watchlist":
                         )
                     elif st.button(
                         f"{_bn} ({_cnt})", key=f"wl_tab_{_bi}", width="stretch",
+                        help=_bn,
                         type="primary" if _is_active else "secondary",
                     ):
                         st.session_state.wl_active_idx = _bi
@@ -2940,7 +2941,7 @@ elif selected_section == "My watchlist":
                         if st.button("✕", key=f"wl_rename_cancel_{_bi}"):
                             st.session_state.wl_edit_idx = None
                             st.rerun()
-                    elif st.button("Edit", key=f"wl_pencil_{_bi}", width="stretch"):
+                    elif st.button("✎", key=f"wl_pencil_{_bi}", width="stretch"):
                         st.session_state.wl_active_idx = _bi
                         st.session_state.wl_edit_idx = _bi
                         st.rerun()
