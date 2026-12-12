@@ -2501,64 +2501,54 @@ def render_portfolio():
         col4.metric("Realized P&L", f"₹{st.session_state.realized_pnl:,.2f}")
         col5.metric("Positions", str(len(holdings_df)))
 
-        _spec_pf = [2.0, 0.8, 1.0, 1.0, 0.85, 1.0, 1.15, 1.15, 0.9, 0.7]
-        _heads_pf = ["Company", "Shares", "Avg cost", "Latest", "Day %", "Day P&L", "Market value", "Unrealized P&L", "Return %", "Edit"]
-        _div_pf = "border-left:1px solid #e5e7eb;padding-left:8px;min-height:1.4em"
-
-        def _pf_money(_v):
+        def _pos_green(v):
             try:
-                _f = float(_v)
-            except Exception:
-                return "—"
-            return "N/A" if pd.isna(_f) else f"₹{_f:,.2f}"
+                num = float(v)
+            except (TypeError, ValueError):
+                return ""
+            if pd.isna(num):
+                return ""
+            color = "#15803d" if num >= 0 else "#b91c1c"
+            return f"color: {color}; font-weight: 600"
 
-        def _pf_signed(_v, _money=False):
-            try:
-                _f = float(_v)
-            except Exception:
-                return "—"
-            if pd.isna(_f):
-                return "—"
-            _colr = "#16a34a" if _f > 0 else "#dc2626" if _f < 0 else "#64748b"
-            _arr = "▲" if _f > 0 else "▼" if _f < 0 else "●"
-            _txt = f"₹{_f:+,.2f}" if _money else f"{_f:+.2f}%"
-            return f"<span style='color:{_colr};font-weight:600'>{_arr} {_txt}</span>"
+        def _styled_highlight(s):
+            # Styler.map may call this per-element (float) or per-Series
+            if isinstance(s, (pd.Series, pd.Index)):
+                return [_pos_green(v) for v in s]
+            return _pos_green(s)
 
-        with st.container(border=True):
-            _hcols = st.columns(_spec_pf, gap="small")
-            for _hc, _hl in zip(_hcols, _heads_pf):
-                _hc.markdown(f"<div style='font-weight:700;color:#475569;{_div_pf}'>{_hl}</div>", unsafe_allow_html=True)
-            st.markdown("<hr style='margin:2px 0 6px 0'>", unsafe_allow_html=True)
-            for _rec in holdings_df.to_dict("records"):
-                _tick_pf = _rec.get("Ticker")
-                _cells = st.columns(_spec_pf, gap="small", vertical_alignment="center")
-                with _cells[0]:
-                    st.markdown(f"<div style='{_div_pf}'><b>{_html.escape(str(_rec.get('Company') or _tick_pf))}</b><br><span style='color:#64748b;font-size:0.85em'>{_html.escape(str(_tick_pf))}</span></div>", unsafe_allow_html=True)
-                with _cells[1]:
-                    st.markdown(f"<div style='{_div_pf}'>{_rec.get('Shares')}</div>", unsafe_allow_html=True)
-                with _cells[2]:
-                    st.markdown(f"<div style='{_div_pf}'>{_pf_money(_rec.get('Average cost'))}</div>", unsafe_allow_html=True)
-                with _cells[3]:
-                    st.markdown(f"<div style='{_div_pf}'>{_pf_money(_rec.get('Latest price'))}</div>", unsafe_allow_html=True)
-                with _cells[4]:
-                    st.markdown(f"<div style='{_div_pf}'>{_pf_signed(_rec.get('Day change %'))}</div>", unsafe_allow_html=True)
-                with _cells[5]:
-                    st.markdown(f"<div style='{_div_pf}'>{_pf_signed(_rec.get('Day P&L (₹)'), _money=True)}</div>", unsafe_allow_html=True)
-                with _cells[6]:
-                    st.markdown(f"<div style='{_div_pf}'>{_pf_money(_rec.get('Market value'))}</div>", unsafe_allow_html=True)
-                with _cells[7]:
-                    st.markdown(f"<div style='{_div_pf}'>{_pf_signed(_rec.get('Unrealized P&L'), _money=True)}</div>", unsafe_allow_html=True)
-                with _cells[8]:
-                    st.markdown(f"<div style='{_div_pf}'>{_pf_signed(_rec.get('Return %'))}</div>", unsafe_allow_html=True)
-                with _cells[9]:
-                    if st.button("Edit", icon=":material/edit:", key=f"pf_edit_{_tick_pf}", width="stretch"):
-                        if st.session_state.get("pf_edit_ticker") == _tick_pf:
-                            st.session_state.pf_edit_ticker = None
-                        else:
-                            st.session_state.pf_edit_ticker = _tick_pf
-                        st.session_state.pf_del_pending = None
-                        st.rerun(scope="app")
-                st.markdown("<hr style='margin:4px 0'>", unsafe_allow_html=True)
+        # Pehle jaisa compact dataframe — sirf aakhir me Edit button column
+        _pf_cols = [c for c in holdings_df.columns if c not in ("Quote time", "Technical view")]
+        _pf_view = holdings_df[_pf_cols].copy()
+        _pf_view["Edit"] = "Edit"
+        styled = _pf_view.style.format({
+            "Average cost": "₹{:,.2f}", "Latest price": "₹{:,.2f}",
+            "Day change %": "{:+.2f}%", "Day P&L (₹)": "{:+,.2f}",
+            "Market value": "₹{:,.2f}",
+            "Unrealized P&L": "{:+,.2f}", "Return %": "{:+.2f}%",
+        }, na_rep="N/A")
+        for _col in ("Day change %", "Day P&L (₹)", "Unrealized P&L", "Return %"):
+            if _col in _pf_view.columns:
+                styled = styled.map(_styled_highlight, subset=[_col])
+        _pf_event = st.dataframe(
+            styled,
+            width="stretch", hide_index=True,
+            alt="Portfolio positions with latest prices and returns",
+            column_config={"Edit": st.column_config.ButtonColumn("Edit", width="small")},
+            on_select="rerun",
+            selection_mode="single-row",
+            key="pf_table",
+        )
+        _pf_sel = _pf_event.get("selection", {}).get("rows") if _pf_event else None
+        if _pf_sel:
+            _sel_tick = holdings_df.iloc[int(_pf_sel[0])]["Ticker"]
+            if st.session_state.get("pf_edit_ticker") != _sel_tick:
+                st.session_state.pf_edit_ticker = _sel_tick
+                st.session_state.pf_del_pending = None
+                st.rerun(scope="app")
+        elif st.session_state.get("pf_edit_ticker"):
+            st.session_state.pf_edit_ticker = None
+            st.rerun(scope="app")
     if st.session_state.trade_history:
         with st.expander("Recent portfolio entries"):
             st.dataframe(
