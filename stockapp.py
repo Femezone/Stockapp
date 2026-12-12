@@ -614,12 +614,10 @@ def save_stock_profile(email, profile):
 
 
 def _wl_open_stock(_stock):
-    """Watchlist row 'Open' ka callback: stock select + Company Analysis
-    page par jump. on_click callback widget banne se pehle chalta hai,
-    isliye stock_dashboard_nav (sidebar radio) assign karna legal hai."""
-    st.session_state.selected_stock = dict(_stock)
-    st.session_state.stock_search_results = []
-    st.session_state.stock_dashboard_nav = SECTION_LABELS["Company analysis"]
+    """Watchlist Open: stock ko pending me rakho. Asli nav change
+    sidebar radio banne se pehle (top par) apply hota hai, isliye
+    yahan stock_dashboard_nav assign nahi karte."""
+    st.session_state["wl_open_pending"] = dict(_stock)
 
 
 def _sync_personal_watchlist():
@@ -1668,6 +1666,13 @@ SECTION_LABELS = {
     "News": " News",
     "Settings": "Settings",
 }
+# Watchlist/Portfolio "Open" se aaya pending nav — radio banne se PEHLE apply
+_pending_nav = st.session_state.pop("wl_open_pending", None)
+if _pending_nav:
+    st.session_state.selected_stock = _pending_nav
+    st.session_state.stock_search_results = []
+    st.session_state.stock_dashboard_nav = SECTION_LABELS["Company analysis"]
+
 selected_label = st.sidebar.radio(
     "📊 Dashboard",
     list(SECTION_LABELS.values()),
@@ -3117,7 +3122,7 @@ elif selected_section == "My watchlist":
                     if _wl_sel:
                         _sel_row = _rows[int(_wl_sel[0])]
                         _wl_open_stock(dict(_sel_row["stock"]))
-                        st.rerun(scope="app")
+                        st.rerun()
 
                     # --- Delete: chhota action row + confirm (galti se nahi katega) ---
                     _wl_syms = [r["sym"] for r in _rows]
@@ -3147,7 +3152,6 @@ elif selected_section == "My watchlist":
                     if _pending:
                         st.caption(f"Pakka delete karna hai: {_del_pick}? Yes dabao to hat jayega.")
                 elif _items and not _rows:
-                    st.info("Is filter par koi stock nahi mil raha — filter badlo ya stock dropdown saaf karo.")
                     st.info("Is filter par koi stock nahi mil raha — filter badlo ya stock dropdown saaf karo.")
 
 elif selected_section == "Market leaders":
