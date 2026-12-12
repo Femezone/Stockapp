@@ -2686,9 +2686,9 @@ elif selected_section == "Opportunities":
     _snap = _dc_opp.get_scan(_scan_key)
     if _snap:
         short_rows, long_rows, swing_rows = _snap["short"], _snap["long"], _snap["swing"]
-        st.caption(f"💾 Cached scan ({_snap.get('at', '')}) — page instant load. Fresh data ke liye Rescan dabao.")
+        st.caption(f"Cached scan · {_snap.get('at', '')}")
     else:
-        with st.spinner("Pehla scan chal raha hai (150 stocks + backtests)… agli baar se instant cached table milegi."):
+        with st.spinner("Scanning opportunities…"):
             short_rows, long_rows, swing_rows = scan_opportunities(universe, json.dumps(opp_names))
         try:
             _dc_opp.set_scan(_scan_key, {
@@ -2882,9 +2882,9 @@ elif selected_section == "Long-Term Value":
     _lt_snap = _dc_lt.get_scan(_lt_key)
     if _lt_snap:
         lt_rows = _lt_snap["rows"]
-        st.caption(f"💾 Cached scan ({_lt_snap.get('at', '')}) — instant load. Fresh data ke liye Rescan dabao.")
+        st.caption(f"Cached scan · {_lt_snap.get('at', '')}")
     else:
-        with st.spinner("Pehla scan chal raha hai (5y history + fundamentals, parallel)… agli baar se instant milega."):
+        with st.spinner("Scanning long-term value…"):
             lt_rows = long_term_value_scan(list(universe_lt), opp_names_lt)
         try:
             _dc_lt.set_scan(_lt_key, {
@@ -2923,13 +2923,8 @@ elif selected_section == "My watchlist":
     st.subheader("👀 My Watchlists")
     # --- Dynamic Discovery (Trending) bucket: 15 slots + Chartink import ---
     with st.expander("🚀 Dynamic Discovery (Trending) — Chartink CSV / paste import"):
-        st.caption(
-            "Chartink/Screener CSV upload karo ya tickers paste karo (comma/newline se alag). "
-            "Symbols auto-clean honge (MPHASIS-BL.NS → MPHASIS.NS) aur .NS jud jayega. "
-            "Phir ye stocks scanner universe me mil jayenge — Yahoo quota safe."
-        )
-        _imp_file = st.file_uploader("Chartink CSV upload karo", type=["csv", "txt"], key="wl_import_file")
-        _imp_text = st.text_area("...ya tickers paste karo", key="wl_import_text", placeholder="RELIANCE, TCS, INFY...", height=80)
+        _imp_file = st.file_uploader("Chartink CSV", type=["csv", "txt"], key="wl_import_file", label_visibility="collapsed")
+        _imp_text = st.text_area("Paste tickers", key="wl_import_text", placeholder="RELIANCE, TCS, INFY...", height=80)
         if st.button("Import to Dynamic Discovery", key="wl_import_btn"):
             try:
                 from trading_agents import clean_ticker_symbol as _cts
@@ -2954,10 +2949,10 @@ elif selected_section == "My watchlist":
                     if _c not in _disc:
                         _disc.append(_c)
                 st.session_state["dynamic_discovery"] = _disc[:15]
-                st.success(f"{len(_cleaned)} tickers import hue (slot 15 max).")
+                st.success(f"{len(_cleaned)} tickers imported (max 15).")
                 st.rerun(scope="app")
             else:
-                st.warning("Koi valid ticker nahi mila — naam sahi likho.")
+                st.warning("No valid tickers found.")
         _disc_now = st.session_state.get("dynamic_discovery") or []
         if _disc_now:
             st.caption("Discovery slots: " + ", ".join(_disc_now))
@@ -2972,7 +2967,7 @@ elif selected_section == "My watchlist":
                     st.session_state.stock_dashboard_nav = SECTION_LABELS["AI Trading Desk"]
                     st.rerun(scope="app")
         else:
-            st.caption("Discovery abhi khaali hai — pehla import karo upar se.")
+            st.caption("No tickers imported yet.")
     def _wl_save():
         _sync_personal_watchlist()
         try:
