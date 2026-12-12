@@ -395,14 +395,16 @@ if "market_ticker_map" not in st.session_state:
     st.session_state.market_ticker_map = {}
 if "personal_watchlist" not in st.session_state:
     st.session_state.personal_watchlist = []
-# Multi-watchlist storage: 6 named lists side by side. `personal_watchlist`
+# Multi-watchlist storage: 7 named lists side by side (the 7th is Discovery). `personal_watchlist`
 # stays as the flattened union of all lists so the rest of the app
 # (Opportunities, Long-Term scan, News, AI Desk universe) keeps working
 # unchanged. Old profiles migrate into "Watchlist 1" on load.
-WATCHLIST_COUNT = 6
+WATCHLIST_COUNT = 7
+DISCOVERY_WATCHLIST_NAME = "🚀 Discovery"
 WATCHLIST_DEFAULT_NAMES = [
     "Watchlist 1", "Watchlist 2", "Watchlist 3",
     "Watchlist 4", "Watchlist 5", "Watchlist 6",
+    DISCOVERY_WATCHLIST_NAME,
 ]
 if "watchlists" not in st.session_state:
     st.session_state.watchlists = {name: [] for name in WATCHLIST_DEFAULT_NAMES}
@@ -639,9 +641,24 @@ def _sync_personal_watchlist():
     return flat
 
 
+def _dedupe_watchlist_items(items):
+    """Exact-symbol dedupe (first occurrence wins) for one watchlist."""
+    seen, out = set(), []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        sym = item.get("symbol")
+        if not sym or sym in seen:
+            continue
+        seen.add(sym)
+        out.append(item)
+    return out
+
+
 def _watchlists_from_profile(saved):
     """Return (watchlists_dict, names_list) from a saved profile,
-    migrating the old single `personal_watchlist` into Watchlist 1."""
+    migrating the old single `personal_watchlist` into Watchlist 1.
+    Old 6-list profiles gain the 7th Discovery tab automatically."""
     names = saved.get("watchlist_names")
     if not (isinstance(names, list) and names and all(isinstance(n, str) and n.strip() for n in names)):
         names = list(WATCHLIST_DEFAULT_NAMES)
@@ -653,10 +670,10 @@ def _watchlists_from_profile(saved):
     if isinstance(raw, dict):
         for n in names:
             items = raw.get(n)
-            lists[n] = [i for i in items if isinstance(i, dict) and i.get("symbol")] if isinstance(items, list) else []
+            lists[n] = _dedupe_watchlist_items(items) if isinstance(items, list) else []
     else:
         old = saved.get("personal_watchlist")
-        old = [i for i in old if isinstance(i, dict) and i.get("symbol")] if isinstance(old, list) else []
+        old = _dedupe_watchlist_items(old) if isinstance(old, list) else []
         lists = {n: [] for n in names}
         if old:
             lists[names[0]] = old
@@ -1734,12 +1751,22 @@ SECTION_LABELS = {
     "News": " News",
     "Settings": "Settings",
 }
-# Watchlist/Portfolio "Open" se aaya pending nav — radio banne se PEHLE apply
+# Pending navigation kabhi sidebar radio banne se PEHLE apply karo.
+# Open wala case stock ko Company Analysis me bhejta hai; scan wala case
+# sirf AI Trading Desk kholta hai.
 _pending_nav = st.session_state.pop("wl_open_pending", None)
+_pending_section = st.session_state.pop("wl_pending_section", None)
+_has_pending_nav = bool(_pending_nav or _pending_section)
+if _pending_section:
+    st.session_state.stock_dashboard_nav = SECTION_LABELS.get(
+        _pending_section,
+        _pending_section if _pending_section in SECTION_LABELS.values() else SECTION_LABELS["Company analysis"],
+    )
 if _pending_nav:
     st.session_state.selected_stock = _pending_nav
     st.session_state.stock_search_results = []
-    st.session_state.stock_dashboard_nav = SECTION_LABELS["Company analysis"]
+    if not _pending_section:
+        st.session_state.stock_dashboard_nav = SECTION_LABELS["Company analysis"]
     # Company Analysis dropdown bhi usi stock par set karo, warna page
     # purani yaad ki hui value (aksar RELIANCE) par land hota hai
     _pend_sym = _pending_nav.get("symbol") if isinstance(_pending_nav, dict) else None
@@ -1760,7 +1787,7 @@ selected_section = next(
 # Bina iske selected_stock (ASHOKLEY/BAJAJFINSV jaisa purana card) har tab par
 # dikhta rehta hai jab tak page refresh (F5) na karo. Pending "Open" wala
 # case alag hai — wahan jaanbujh kar stock set hota hai, usko mat chhedo.
-if not _pending_nav:
+if not _has_pending_nav:
     _prev_section = st.session_state.get("_prev_section")
     if _prev_section is not None and _prev_section != selected_section:
         st.session_state["selected_stock"] = None
@@ -2921,53 +2948,7 @@ elif selected_section == "Long-Term Value":
 
 elif selected_section == "My watchlist":
     st.subheader("👀 My Watchlists")
-    # --- Dynamic Discovery (Trending) bucket: 15 slots + Chartink import ---
-    with st.expander("🚀 Dynamic Discovery (Trending) — Chartink CSV / paste import"):
-        _imp_file = st.file_uploader("Chartink CSV", type=["csv", "txt"], key="wl_import_file", label_visibility="collapsed")
-        _imp_text = st.text_area("Paste tickers", key="wl_import_text", placeholder="RELIANCE, TCS, INFY...", height=80)
-        if st.button("Import to Dynamic Discovery", key="wl_import_btn"):
-            try:
-                from trading_agents import clean_ticker_symbol as _cts
-            except Exception:
-                _cts = lambda x: (str(x or "").strip().upper() + ".NS").replace(".NS.NS", ".NS") if x else ""
-            _raw = ""
-            if _imp_text:
-                _raw += _imp_text + "\n"
-            if _imp_file is not None:
-                try:
-                    _raw += _imp_file.getvalue().decode("utf-8", errors="ignore")
-                except Exception:
-                    pass
-            _cleaned = []
-            for _tok in _raw.replace(",", "\n").split():
-                _c = _cts(_tok)
-                if _c and _c not in _cleaned:
-                    _cleaned.append(_c)
-            if _cleaned:
-                _disc = st.session_state.get("dynamic_discovery") or []
-                for _c in _cleaned:
-                    if _c not in _disc:
-                        _disc.append(_c)
-                st.session_state["dynamic_discovery"] = _disc[:15]
-                st.success(f"{len(_cleaned)} tickers imported (max 15).")
-                st.rerun(scope="app")
-            else:
-                st.warning("No valid tickers found.")
-        _disc_now = st.session_state.get("dynamic_discovery") or []
-        if _disc_now:
-            st.caption("Discovery slots: " + ", ".join(_disc_now))
-            _dc1, _dc2 = st.columns(2)
-            with _dc1:
-                if st.button("Clear Discovery", key="wl_disc_clear"):
-                    st.session_state["dynamic_discovery"] = []
-                    st.rerun(scope="app")
-            with _dc2:
-                if st.button("Scan Discovery in AI Desk", key="wl_disc_scan"):
-                    st.session_state["ai_desk_universe"] = list(dict.fromkeys(list(_disc_now) + list(st.session_state.get("ai_desk_universe") or [])))
-                    st.session_state.stock_dashboard_nav = SECTION_LABELS["AI Trading Desk"]
-                    st.rerun(scope="app")
-        else:
-            st.caption("No tickers imported yet.")
+
     def _wl_save():
         _sync_personal_watchlist()
         try:
@@ -2985,6 +2966,37 @@ elif selected_section == "My watchlist":
     st.session_state.watchlist_names = _wl_names
     for _n in _wl_names:
         st.session_state.watchlists.setdefault(_n, [])
+
+    # --- One-time migration + exact dedupe guard ---
+    # Purane top-expander `dynamic_discovery` tickers ko 7th Discovery list
+    # me le aao (kabhi overwrite nahi), phir har list se exact duplicate
+    # symbols hatao. Sirf tab save hoga jab asal me kuch badla ho.
+    _wl_lists_changed = False
+    _legacy_disc = list(st.session_state.get("dynamic_discovery") or [])
+    if _legacy_disc:
+        _disc_items = st.session_state.watchlists.get(DISCOVERY_WATCHLIST_NAME, [])
+        _known = {i.get("symbol") for i in _disc_items if isinstance(i, dict)}
+        for _sym in _legacy_disc:
+            if not isinstance(_sym, str) or not _sym.strip():
+                continue
+            _clean_sym = _sym.strip().upper()
+            if _clean_sym in _known:
+                continue
+            _disc_items.append({
+                "symbol": _clean_sym,
+                "name": _clean_sym.replace(".NS", "").replace(".BO", ""),
+                "exch": "BSE" if _clean_sym.endswith(".BO") else "NSE",
+            })
+            _known.add(_clean_sym)
+            _wl_lists_changed = True
+    for _n in _wl_names:
+        _before = st.session_state.watchlists.get(_n, [])
+        _after = _dedupe_watchlist_items(_before)
+        if len(_after) != len(_before):
+            st.session_state.watchlists[_n] = _after
+            _wl_lists_changed = True
+    if _wl_lists_changed and _wl_save():
+        st.session_state["dynamic_discovery"] = []
 
     _all_symbols = tuple(dict.fromkeys(
         s.get("symbol")
@@ -3123,6 +3135,106 @@ elif selected_section == "My watchlist":
     if True:
         with st.container():
             _items = st.session_state.watchlists.get(_wname, [])
+
+            # --- Active watchlist -> AI Desk (har tab par) ---
+            _scan_syms = [i.get("symbol") for i in _items if isinstance(i, dict) and i.get("symbol")]
+            if _scan_syms and st.button(
+                f"Scan Active Watchlist in AI Desk ({_wname})",
+                key="wl_scan_active_ai_desk",
+                type="primary",
+                icon=":material/smart_toy:",
+                width="stretch",
+            ):
+                st.session_state["ai_desk_universe"] = list(dict.fromkeys(_scan_syms))
+                st.session_state["wl_pending_section"] = "AI Trading Desk"
+                st.rerun(scope="app")
+
+            # --- Discovery-only bulk import (compact, tab ke andar) ---
+            if _active_idx == WATCHLIST_COUNT - 1:
+                with st.container(border=True):
+                    st.markdown("**Bulk Paste / Chartink CSV Import**")
+                    _imp_file = st.file_uploader(
+                        "Chartink CSV",
+                        type=["csv", "txt"],
+                        key="wl_import_file",
+                    )
+                    _imp_text = st.text_area(
+                        "Paste tickers",
+                        key="wl_import_text",
+                        placeholder="RELIANCE.NS, DIXON.NS\nTCS, INFY...",
+                        height=80,
+                    )
+                    if st.button("Import to 🚀 Discovery", key="wl_import_btn", type="primary"):
+                        try:
+                            from trading_agents import clean_ticker_symbol as _cts
+                        except Exception:
+                            _cts = lambda x: (str(x or "").strip().upper() + ".NS").replace(".NS.NS", ".NS") if x else ""
+
+                        _raw_parts = []
+                        if _imp_text:
+                            _raw_parts.append(_imp_text)
+                        if _imp_file is not None:
+                            try:
+                                _raw_parts.append(_imp_file.getvalue().decode("utf-8-sig", errors="ignore"))
+                            except Exception:
+                                pass
+
+                        _candidate_tokens = []
+                        _header_skip = {"symbol", "ticker", "scrip", "company", "name", "price", "close", "open", "high", "low"}
+                        for _raw in _raw_parts:
+                            if not _raw:
+                                continue
+                            _lines = [ln.strip() for ln in _raw.replace(";", ",").splitlines() if ln.strip()]
+                            _sym_col = None
+                            _is_header = False
+                            if _lines:
+                                _head = [h.strip().strip('"').lower() for h in _lines[0].split(",")]
+                                for _ci, _h in enumerate(_head):
+                                    if _h in {"symbol", "ticker", "scrip code", "scrip", "nse symbol", "bse symbol"}:
+                                        _sym_col = _ci
+                                        break
+                                _is_header = any(h in _header_skip or "symbol" in h or "ticker" in h or "company" in h for h in _head)
+                            for _li, _line in enumerate(_lines):
+                                if _li == 0 and _is_header:
+                                    continue
+                                _cols = [c.strip() for c in _line.split(",")]
+                                if _sym_col is not None and _sym_col < len(_cols):
+                                    _candidate_tokens.append(_cols[_sym_col])
+                                elif _is_header and _cols:
+                                    _candidate_tokens.append(_cols[0])
+                                else:
+                                    _candidate_tokens.extend(_cols)
+
+                        _existing = {i.get("symbol") for i in _items if isinstance(i, dict)}
+                        _added, _invalid, _added_syms = [], [], set()
+                        for _tok in _candidate_tokens:
+                            if not _tok:
+                                continue
+                            _clean = _cts(_tok)
+                            if not _clean or not re.fullmatch(r"[A-Z0-9&.\-]+", _clean) or _clean in {".NS", ".BO"}:
+                                if _tok.strip() and _tok.strip().lower() not in _header_skip:
+                                    _invalid.append(str(_tok).strip()[:40])
+                                continue
+                            if _clean in _existing or _clean in _added_syms:
+                                continue
+                            _added_syms.add(_clean)
+                            _added.append({
+                                "symbol": _clean,
+                                "name": _clean.replace(".NS", "").replace(".BO", ""),
+                                "exch": "BSE" if _clean.endswith(".BO") else "NSE",
+                            })
+                        if _added:
+                            _items.extend(_added)
+                            if _wl_save():
+                                st.success(f"{len(_added)} tickers added to 🚀 Discovery.")
+                                if _invalid:
+                                    st.caption("Skipped invalid tokens: " + ", ".join(list(dict.fromkeys(_invalid))[:10]))
+                                st.rerun(scope="app")
+                        else:
+                            st.warning("No new valid tickers found. Duplicates and invalid tokens were skipped.")
+                            if _invalid:
+                                st.caption("Invalid: " + ", ".join(list(dict.fromkeys(_invalid))[:10]))
+
             # --- Add stock (Portfolio "Find stocks" style, short) ---
             _find_col, _search_col = st.columns([1.15, 1.85], gap="small", vertical_alignment="bottom")
             with _find_col:

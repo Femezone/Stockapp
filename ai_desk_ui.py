@@ -1130,7 +1130,7 @@ def render_ai_trading_desk(
 
     universe_options = list(dict.fromkeys(
         ([selected["symbol"]] if selected else [])
-        + list(st.session_state.get("dynamic_discovery") or [])
+        + [item["symbol"] for item in (st.session_state.get("watchlists") or {}).get("🚀 Discovery", []) if isinstance(item, dict) and item.get("symbol")]
         + [item["symbol"] for item in st.session_state.get("personal_watchlist", []) if item.get("symbol")]
         + [item["ticker"] for item in st.session_state.get("custom_holdings", []) if item.get("ticker")]
         + list(DEFAULT_SCAN_UNIVERSE)
