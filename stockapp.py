@@ -2798,12 +2798,7 @@ elif selected_section == "Long-Term Value":
         st.info("Abhi koi stock teeno fundamental filters + discount/oversold zone dono pass nahi kar raha. Market correction me ye list bhar sakti hai — thodi der baad Rescan karo.")
 
 elif selected_section == "My watchlist":
-    st.subheader("📋 My Watchlists (6)")
-    st.caption(
-        "6 alag watchlists side-by-side — har list ka apna naam, apne stocks. "
-        "Har tab mein stock Add / Delete / Open karo. Data account mein save hota hai. "
-        "Opportunities, Long-Term aur News scan sabhi 6 lists ke stocks mila kar karte hain."
-    )
+    st.subheader("👀 My Watchlists")
     def _wl_save():
         _sync_personal_watchlist()
         try:
@@ -2828,27 +2823,128 @@ elif selected_section == "My watchlist":
         for s in st.session_state.watchlists.get(_n, [])
         if s.get("symbol")
     ))
-    _quotes_all = {}
+    # Ek hi batch download: Day/Week/Month % + Pattern (EMA/RSI) sab isse.
+    _wl_hist = {}
     if _all_symbols:
         try:
-            _quotes_all = get_live_quotes(_all_symbols)
+            _dl = yf.download(list(_all_symbols), period="3mo", interval="1d",
+                              auto_adjust=False, progress=False, threads=True,
+                              timeout=20, group_by="ticker")
+            for _t in _all_symbols:
+                try:
+                    _h = _dl[_t] if isinstance(_dl.columns, pd.MultiIndex) else _dl
+                    _h = _h.dropna(subset=["Close"]) if _h is not None and not _h.empty else None
+                    if _h is not None and len(_h) >= 25:
+                        _wl_hist[_t] = _h
+                except Exception:
+                    continue
         except Exception as exc:
-            st.warning(f"Watchlist quotes are unavailable ({type(exc).__name__}).")
-    _tab_labels = [
-        f"{_n} ({len(st.session_state.watchlists.get(_n, []))})" for _n in _wl_names
-    ]
-    _tabs = st.tabs(_tab_labels)
-    for _idx, (_wname, _tab) in enumerate(zip(_wl_names, _tabs)):
-        with _tab:
+            st.warning(f"Watchlist data unavailable ({type(exc).__name__}).")
+
+    def _wl_metrics(_stock):
+        """(price, day%, week%, month%, pattern) — history se, warna None."""
+        _sym = _stock.get("symbol", "")
+        _h = _wl_hist.get(_sym)
+        if _h is None:
+            return (None, None, None, None, "—")
+        _c = _h["Close"].astype(float)
+        _live = float(_c.iloc[-1])
+        def _pct(_n):
+            return (_live / float(_c.iloc[-_n]) - 1) * 100 if len(_c) >= _n else None
+        _ema50 = float(_c.ewm(span=50, adjust=False).mean().iloc[-1]) if len(_c) >= 50 else float(_c.mean())
+        _ema200 = float(_c.ewm(span=200, adjust=False).mean().iloc[-1]) if len(_c) >= 200 else _ema50
+        _d = _c.diff()
+        _g = _d.clip(lower=0).rolling(14).mean()
+        _l = (-_d.clip(upper=0)).rolling(14).mean()
+        _rs = _g / _l.replace(0, np.nan)
+        _rsi = float((100 - 100 / (1 + _rs)).iloc[-1]) if len(_c) >= 15 else 50.0
+        if _live > _ema50 and _ema50 >= _ema200 and _rsi >= 55:
+            _pat = "▲ Bullish"
+        elif _live < _ema50 and _ema50 <= _ema200 and _rsi <= 45:
+            _pat = "▼ Bearish"
+        elif _rsi >= 75:
+            _pat = "🔥 Overbought"
+        elif _rsi <= 30:
+            _pat = "❄ Oversold"
+        else:
+            _pat = "→ Sideways"
+        return (_live, _pct(2), _pct(6), _pct(22), _pat)
+
+    def _wl_arrow(_v):
+        if _v is None:
+            return "—"
+        return f"{'▲' if _v > 0 else '▼' if _v < 0 else '●'} {_v:+.2f}%"
+
+    # --- Compact tab-bar: naam + count + ✎ rename (hover tooltip) ---
+    if "wl_active_idx" not in st.session_state:
+        st.session_state.wl_active_idx = 0
+    if not (0 <= st.session_state.wl_active_idx < len(_wl_names)):
+        st.session_state.wl_active_idx = 0
+    _bar_cols = st.columns([1] * len(_wl_names) + [0])[:len(_wl_names)]
+    for _bi, _bn in enumerate(_wl_names):
+        _cnt = len(st.session_state.watchlists.get(_bn, []))
+        _is_active = _bi == st.session_state.wl_active_idx
+        with _bar_cols[_bi]:
+            if st.button(
+                f"{'● ' if _is_active else ''}{_bn} ({_cnt})",
+                key=f"wl_tab_{_bi}",
+                width="stretch",
+                help="Is watchlist ko kholo",
+                type="primary" if _is_active else "secondary",
+            ):
+                st.session_state.wl_active_idx = _bi
+                st.session_state.wl_rename_open = None
+                st.rerun()
+    st.divider()
+    _active_idx = st.session_state.wl_active_idx
+    _wname = _wl_names[_active_idx]
+    # --- Rename: active tab ke neeche hi ✎ (hover tooltip) → inline edit ---
+    _rn_c1, _rn_c2, _rn_c3 = st.columns([1.2, 2.2, 3], gap="small", vertical_alignment="bottom")
+    with _rn_c1:
+        if st.button("✎ Rename", key="wl_rename_toggle", help="Is watchlist ka naam badlo", width="stretch"):
+            st.session_state.wl_rename_open = (
+                None if st.session_state.get("wl_rename_open") == _active_idx else _active_idx
+            )
+            st.rerun()
+    with _rn_c2:
+        if st.session_state.get("wl_rename_open") == _active_idx:
+            _new_wl_name = st.text_input(
+                "Naya naam", value=_wname, key=f"wl_rename_input_{_active_idx}",
+                label_visibility="collapsed",
+            )
+    with _rn_c3:
+        if st.session_state.get("wl_rename_open") == _active_idx:
+            _rc1, _rc2 = st.columns([1, 2], gap="small")
+            with _rc1:
+                if st.button("✓ Save", key="wl_rename_save", width="stretch"):
+                    _nn = (_new_wl_name or "").strip()
+                    if _nn and _nn != _wname and _nn not in _wl_names:
+                        st.session_state.watchlists[_nn] = st.session_state.watchlists.pop(_wname, [])
+                        _wl_names[_active_idx] = _nn
+                        st.session_state.watchlist_names = _wl_names
+                        st.session_state.wl_rename_open = None
+                        if _wl_save():
+                            st.success(f"Naam badla: {_nn}")
+                            st.rerun()
+                    elif _nn in _wl_names and _nn != _wname:
+                        st.error("Ye naam pehle se hai.")
+                    else:
+                        st.info("Naam khaali ya wahi purana hai.")
+            with _rc2:
+                if st.button("✕ Cancel", key="wl_rename_cancel", width="stretch"):
+                    st.session_state.wl_rename_open = None
+                    st.rerun()
+    if True:
+        with st.container():
             _items = st.session_state.watchlists.get(_wname, [])
-            # --- Add stock (search karke, yahi tab se) ---
-            st.markdown(f"##### ➕ {_wname} mein stock add karo")
+            # --- Compact Add row (search → result → +) ---
             _q_col, _add_col = st.columns([3, 1], gap="small", vertical_alignment="bottom")
             with _q_col:
                 _query = st.text_input(
-                    "Company naam ya ticker search karo (min 3 akshar)",
-                    key=f"wl_search_{_idx}",
+                    "➕ Stock add karo — naam ya ticker (min 3 akshar)",
+                    key=f"wl_search_{_wname}",
                     placeholder="jaise: Reliance, HDFC, TCS...",
+                    label_visibility="collapsed",
                 )
             _found = []
             if _query and len(_query.strip()) >= 3:
@@ -2860,10 +2956,11 @@ elif selected_section == "My watchlist":
             if _found:
                 _labels = {f"{f['name']} ({f['symbol']})": f for f in _found}
                 with _add_col:
-                    _pick = st.selectbox("Result", list(_labels), key=f"wl_pick_{_idx}")
+                    _pick = st.selectbox("Result", list(_labels), key=f"wl_pick_{_wname}",
+                                         label_visibility="collapsed")
                 _chosen = _labels.get(_pick)
             with _add_col:
-                if st.button("➕ Add", key=f"wl_add_btn_{_idx}", disabled=_chosen is None, width="stretch"):
+                if st.button("➕ Add", key=f"wl_add_btn_{_wname}", disabled=_chosen is None, width="stretch"):
                     if all(i.get("symbol") != _chosen["symbol"] for i in _items):
                         _items.append(dict(_chosen))
                         if _wl_save():
@@ -2873,72 +2970,125 @@ elif selected_section == "My watchlist":
                         st.info(f"{_chosen['symbol']} pehle se {_wname} mein hai.")
             if _query and len(_query.strip()) >= 3 and not _found:
                 st.caption("Koi NSE/BSE stock nahi mila — naam sahi likho.")
+
+            # --- Filter / Sort / View bar ---
+            _f_search, _f_mode, _f_sort, _f_view = st.columns([1.6, 1.4, 1.3, 0.9], gap="small", vertical_alignment="bottom")
+            with _f_search:
+                _f_query = st.text_input(
+                    "🔍 List mein dhoondo", key=f"wl_filter_search_{_wname}",
+                    placeholder="Symbol ya naam...",
+                )
+            with _f_mode:
+                _f_filter = st.selectbox(
+                    "Filter", ["All", "▲ Gainers (Day+)", "▼ Losers (Day−)", "▲ Bullish pattern"],
+                    key=f"wl_filter_mode_{_wname}",
+                )
+            with _f_sort:
+                _f_sort_by = st.selectbox(
+                    "Sort", ["Day % (high→low)", "Week %", "Month %", "Price", "Name A–Z"],
+                    key=f"wl_sort_{_wname}",
+                )
+            with _f_view:
+                _f_view_mode = st.selectbox(
+                    "View", ["Table", "Cards"], key=f"wl_view_{_wname}",
+                )
+
             st.divider()
-            # --- Stocks list with per-row Delete/Open ---
+            # --- Rows data + filter/sort (Table ya Cards dono isi par) ---
             if not _items:
-                st.info(f"{_wname} khaali hai — upar search karke pehla stock add karo.")
+                st.info(f"👀 {_wname} khaali hai — pehla stock add karo upar se.")
+                _rows = []
             else:
-                st.markdown(f"##### 📌 Stocks in {_wname} ({len(_items)})")
-                for _pos, _stock in enumerate(list(_items)):
-                    _sym = _stock.get("symbol", "")
-                    _quote = _quotes_all.get(_sym, {}) if _quotes_all else {}
-                    _price = _quote.get("price")
-                    _chg = _quote.get("change_pct")
-                    _c1, _c2, _c3, _c4, _c5 = st.columns([3.2, 1.3, 1.2, 1, 1], gap="small", vertical_alignment="center")
+                _rows = []
+                for _stock in _items:
+                    _price, _day, _week, _month, _pat = _wl_metrics(_stock)
+                    _rows.append({
+                        "stock": _stock, "sym": _stock.get("symbol", ""),
+                        "name": _stock.get("name") or _stock.get("symbol", ""),
+                        "price": _price, "day": _day, "week": _week,
+                        "month": _month, "pattern": _pat,
+                    })
+                _fq = (_f_query or "").strip().lower()
+                if _fq:
+                    _rows = [r for r in _rows if _fq in r["sym"].lower() or _fq in r["name"].lower()]
+                if _f_filter == "▲ Gainers (Day+)":
+                    _rows = [r for r in _rows if r["day"] is not None and r["day"] > 0]
+                elif _f_filter == "▼ Losers (Day−)":
+                    _rows = [r for r in _rows if r["day"] is not None and r["day"] < 0]
+                elif _f_filter == "▲ Bullish pattern":
+                    _rows = [r for r in _rows if "Bullish" in r["pattern"]]
+                _sort_key = {
+                    "Day % (high→low)": lambda r: (r["day"] is None, -(r["day"] or 0)),
+                    "Week %": lambda r: (r["week"] is None, -(r["week"] or 0)),
+                    "Month %": lambda r: (r["month"] is None, -(r["month"] or 0)),
+                    "Price": lambda r: (r["price"] is None, -(r["price"] or 0)),
+                    "Name A–Z": lambda r: r["name"].lower(),
+                }.get(_f_sort_by, lambda r: (r["day"] is None, -(r["day"] or 0)))
+                _rows.sort(key=_sort_key)
+                if _fq or _f_filter != "All":
+                    st.caption(f"{len(_rows)} / {len(_items)} stocks dikh rahe hain (filter laga hai).")
+
+            def _wl_open(_s):
+                st.session_state.selected_stock = dict(_s)
+                st.session_state.stock_search_results = []
+                st.rerun()
+
+            def _wl_remove(_sym):
+                _items[:] = [i for i in _items if i.get("symbol") != _sym]
+                if _wl_save():
+                    st.rerun()
+            # --- Render: Cards view ---
+            if _f_view_mode == "Cards" and _rows:
+                _card_cols = st.columns(3, gap="small")
+                for _ci, _r in enumerate(_rows):
+                    with _card_cols[_ci % 3]:
+                        with st.container(border=True):
+                            _cc1, _cc2 = st.columns([3, 0.6], gap="small")
+                            with _cc1:
+                                if st.button(_r["sym"], key=f"wl_sym_{_wname}_{_r['sym']}", help=f"{_r['name']} — click karke open karo"):
+                                    _wl_open(_r["stock"])
+                                st.caption(_r["name"])
+                            with _cc2:
+                                if st.button("✕", key=f"wl_del_{_wname}_{_r['sym']}", help=f"{_r['sym']} is list se hatayo"):
+                                    _wl_remove(_r["sym"])
+                            st.metric("Price", f"₹{_r['price']:,.2f}" if _r["price"] is not None else "N/A")
+                            st.caption(f"Day {_wl_arrow(_r['day'])} · Week {_wl_arrow(_r['week'])} · Month {_wl_arrow(_r['month'])}")
+                            st.caption(f"Pattern: {_r['pattern']}")
+            elif _rows:
+                _hcols = st.columns([1.1, 2.6, 1.1, 0.95, 0.95, 0.95, 1.25, 0.35], gap="small")
+                for _hc, _hl in zip(_hcols, ["Symbol", "Company", "Price", "Day %", "Week %", "Month %", "Pattern", ""]):
+                    _hc.caption(f"**{_hl}**")
+                for _r in _rows:
+                    _c1, _c2, _c3, _c4, _c5, _c6, _c7, _c8 = st.columns(
+                        [1.1, 2.6, 1.1, 0.95, 0.95, 0.95, 1.25, 0.35],
+                        gap="small", vertical_alignment="center",
+                    )
                     with _c1:
+                        if st.button(_r["sym"], key=f"wl_sym_{_wname}_{_r['sym']}", help=f"{_r['name']} — click karke open karo"):
+                            _wl_open(_r["stock"])
+                    with _c2:
                         st.markdown(
-                            f"**{_html.escape(str(_stock.get('name') or _sym))}** "
-                            f"<span style='color:#64748b'>· {_html.escape(str(_sym))} · {_html.escape(str(_stock.get('exch') or ''))}</span>",
+                            f"<span title='{_html.escape(str(_r['name']))}'>{_html.escape(str(_r['name']))}</span>",
                             unsafe_allow_html=True,
                         )
-                    with _c2:
-                        st.metric("Price", f"₹{_price:,.2f}" if _price is not None else "N/A")
                     with _c3:
-                        st.metric("Today", f"{_chg:+.2f}%" if _chg is not None else "N/A")
-                    with _c4:
-                        if st.button("🔍 Open", key=f"wl_open_{_idx}_{_pos}_{_sym}", width="stretch"):
-                            st.session_state.selected_stock = dict(_stock)
-                            st.session_state.stock_search_results = []
-                            st.rerun()
-                    with _c5:
-                        if st.button("🗑 Delete", key=f"wl_del_{_idx}_{_pos}_{_sym}", width="stretch"):
-                            _items[:] = [i for i in _items if i.get("symbol") != _sym]
-                            if _wl_save():
-                                st.success(f"{_sym} {_wname} se hataya gaya.")
-                                st.rerun()
-            # --- Manage this list: rename / clear ---
-            with st.expander(f"⚙️ Manage {_wname} (rename / clear)"):
-                _mc1, _mc2 = st.columns([3, 1], gap="small", vertical_alignment="bottom")
-                with _mc1:
-                    _new_name = st.text_input(
-                        "Watchlist ka naya naam", value=_wname, key=f"wl_rename_{_idx}",
-                    )
-                with _mc2:
-                    if st.button("Rename", key=f"wl_rename_btn_{_idx}", width="stretch"):
-                        _nn = (_new_name or "").strip()
-                        if _nn and _nn != _wname and _nn not in _wl_names:
-                            st.session_state.watchlists[_nn] = st.session_state.watchlists.pop(_wname, [])
-                            _wl_names[_idx] = _nn
-                            st.session_state.watchlist_names = _wl_names
-                            if _wl_save():
-                                st.success(f"Naam badla: {_nn}")
-                                st.rerun()
-                        elif _nn in _wl_names and _nn != _wname:
-                            st.error("Ye naam pehle se use ho raha hai — doosra naam rakho.")
-                        else:
-                            st.info("Naam khaali ya wahi purana hai.")
-                if _items and st.button(
-                    f"🗑 Poori {_wname} clear karo ({len(_items)} stocks)",
-                    key=f"wl_clear_{_idx}",
-                ):
-                    _items.clear()
-                    if _wl_save():
-                        st.success(f"{_wname} clear ho gayi.")
-                        st.rerun()
-    st.caption(
-        f"Total unique watchlist stocks: {len(_all_symbols)} · "
-        "Portfolio page se bhi kisi bhi stock ko sahi watchlist mein add kar sakte ho."
-    )
+                        st.write(f"₹{_r['price']:,.2f}" if _r["price"] is not None else "—")
+                    for _col, _val in ((_c4, _r["day"]), (_c5, _r["week"]), (_c6, _r["month"])):
+                        with _col:
+                            _colr = "#16a34a" if (_val or 0) > 0 else "#dc2626" if (_val or 0) < 0 else "#64748b"
+                            st.markdown(
+                                f"<span style='color:{_colr};font-weight:600'>{_wl_arrow(_val)}</span>",
+                                unsafe_allow_html=True,
+                            )
+                    with _c7:
+                        _pc = "#16a34a" if "Bullish" in _r["pattern"] else "#dc2626" if "Bearish" in _r["pattern"] else "#64748b"
+                        st.markdown(
+                            f"<span style='color:{_pc}'>{_html.escape(str(_r['pattern']))}</span>",
+                            unsafe_allow_html=True,
+                        )
+                    with _c8:
+                        if st.button("✕", key=f"wl_del_{_wname}_{_r['sym']}", help=f"{_r['sym']} is list se hatayo"):
+                            _wl_remove(_r["sym"])
 
 elif selected_section == "Market leaders":
     st.subheader("Market leaders")
