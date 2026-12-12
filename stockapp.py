@@ -613,6 +613,15 @@ def save_stock_profile(email, profile):
         )
 
 
+def _wl_open_stock(_stock):
+    """Watchlist row 'Open' ka callback: stock select + Company Analysis
+    page par jump. on_click callback widget banne se pehle chalta hai,
+    isliye stock_dashboard_nav (sidebar radio) assign karna legal hai."""
+    st.session_state.selected_stock = dict(_stock)
+    st.session_state.stock_search_results = []
+    st.session_state.stock_dashboard_nav = SECTION_LABELS["Company analysis"]
+
+
 def _sync_personal_watchlist():
     """Flatten the 6 named watchlists into `personal_watchlist` (deduped,
     order preserved) so scans/news/AI-desk keep using one union list."""
@@ -3114,11 +3123,11 @@ elif selected_section == "My watchlist":
                         with _c8:
                             if _confirming:
                                 st.markdown("<span style='color:#dc2626;font-weight:700'>Sure?</span>", unsafe_allow_html=True)
-                            elif st.button("Open", key=f"wl_view_{_wname}_{_sym}", width="stretch"):
-                                st.session_state.selected_stock = dict(_r["stock"])
-                                st.session_state.stock_search_results = []
-                                st.session_state.stock_dashboard_nav = SECTION_LABELS["Company analysis"]
-                                st.rerun(scope="app")
+                            elif st.button(
+                                "Open", key=f"wl_view_{_wname}_{_sym}", width="stretch",
+                                on_click=_wl_open_stock, args=(dict(_r["stock"]),),
+                            ):
+                                pass
                         with _c9:
                             if _confirming:
                                 if st.button("✓", key=f"wl_del_yes_{_sym}", type="primary"):
