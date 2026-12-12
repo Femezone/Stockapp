@@ -1702,84 +1702,88 @@ with st.sidebar:
 # on its own main content. `selected` itself is still resolved further
 # below from session state, so other pages keep working with the stock
 # picked on Portfolio / Watchlist / Market leaders.
-def _render_portfolio_entry_editor():
-    """Fix/delete a wrong portfolio entry. NOT a fragment: its keyed widgets
-    (per-entry keys) would clash with full-app reruns inside a fragment.
-    """
-    history = st.session_state.trade_history
-    if not history:
+def _render_portfolio_ticker_editor():
+    """Table ke Edit button se khulta hai: usi ticker ki sab entries,
+    wahin edit/delete (delete par in-row confirm). Save par holdings
+    trade_history se recalculate hote hain."""
+    _tick = st.session_state.get("pf_edit_ticker")
+    if not _tick:
         return
-    st.markdown("#### ✏️ Modify Stock")
-    st.caption("Wrong entry fix karo — save hote hi portfolio recalculate ho jayega.")
-    entry_labels = {
-        f"#{i + 1} · {e.get('Time', '')} · {e['Side']} {e['Quantity']} × {e['Ticker']} @ ₹{float(e['Price']):,.2f}"
-        + (f" · {e['Company']}" if e.get("Company") else ""): i
-        for i, e in enumerate(history)
-    }
-    chosen = st.selectbox(
-        "Entry choose karo", list(entry_labels), key="portfolio_edit_entry_select",
-    )
-    idx = entry_labels[chosen]
-    entry = history[idx]
-    edit_col, del_col = st.columns([3, 1], vertical_alignment="bottom")
-    with edit_col:
-        with st.form(f"portfolio_edit_form_{idx}"):
-            ec1, ec2, ec3 = st.columns(3)
-            new_side = ec1.selectbox(
-                "Action", ["Buy", "Sell"],
-                index=0 if entry["Side"] == "Buy" else 1, key=f"pe_side_{idx}",
-            )
-            new_qty = ec2.number_input(
-                "Shares", min_value=1, max_value=100000,
-                value=int(entry["Quantity"]), key=f"pe_qty_{idx}",
-            )
-            new_price = ec3.number_input(
-                "Price per share (₹)", min_value=0.01, step=0.05,
-                value=float(entry["Price"]), key=f"pe_price_{idx}",
-            )
-            new_company = st.text_input(
-                "Company name (optional)", value=str(entry.get("Company", "")),
-                key=f"pe_company_{idx}",
-            )
-            save_clicked = st.form_submit_button("💾 Save changes", type="primary")
-    with del_col:
-        if st.button("🗑 Delete entry", key=f"portfolio_delete_entry_{idx}", width="stretch"):
-            del st.session_state.trade_history[idx]
-            holdings, realized, error = _recompute_portfolio_from_history()
-            if error:
-                st.error(error)
-            else:
-                st.session_state.custom_holdings = holdings
-                st.session_state.realized_pnl = realized
-                try:
-                    persist_stock_profile()
-                except (sqlite3.Error, OSError) as exc:
-                    print(f"Stock profile save error: {type(exc).__name__}")
-                    st.error("Deleted in this session, but could not be saved. Please retry.")
-                else:
-                    st.success("Entry deleted. Portfolio recalculated and saved.")
+    _hist = st.session_state.trade_history
+    _entries = [(i, e) for i, e in enumerate(_hist) if e.get("Ticker") == _tick]
+    if not _entries:
+        st.caption(f"{_tick} ki koi entry nahi mili.")
+        return
+    st.markdown(f"##### Edit entries — {_tick}")
+    for _idx, _entry in _entries:
+        with st.container(border=True):
+            _hc1, _hc2 = st.columns([4, 1], gap="small", vertical_alignment="center")
+            with _hc1:
+                st.markdown(
+                    f"**{_entry.get('Side')} {_entry.get('Quantity')} × {_tick}** "
+                    f"@ ₹{float(_entry.get('Price') or 0):,.2f} · {_entry.get('Time', '')}"
+                )
+            with _hc2:
+                if st.button("Close", key=f"pf_close_{_idx}_{_tick}", width="stretch"):
+                    st.session_state.pf_edit_ticker = None
                     st.rerun(scope="app")
-    if save_clicked:
-        history[idx] = {
-            **entry,
-            "Side": new_side,
-            "Quantity": int(new_qty),
-            "Price": float(new_price),
-            "Company": new_company.strip(),
-        }
-        holdings, realized, error = _recompute_portfolio_from_history()
-        if error:
-            st.error(error)
-        else:
-            st.session_state.custom_holdings = holdings
-            st.session_state.realized_pnl = realized
-            try:
-                persist_stock_profile()
-            except (sqlite3.Error, OSError) as exc:
-                print(f"Stock profile save error: {type(exc).__name__}")
-                st.error("Updated in this session, but could not be saved. Please retry.")
-            else:
-                st.success("Entry updated. Portfolio recalculated and saved.")
+            with st.form(f"pf_edit_form_{_idx}"):
+                _ec1, _ec2, _ec3, _ec4 = st.columns(4)
+                _nside = _ec1.selectbox("Action", ["Buy", "Sell"],
+                    index=0 if _entry.get("Side") == "Buy" else 1, key=f"pfe_side_{_idx}")
+                _nqty = _ec2.number_input("Shares", min_value=1, max_value=100000,
+                    value=int(_entry.get("Quantity") or 1), key=f"pfe_qty_{_idx}")
+                _nprice = _ec3.number_input("Price (₹)", min_value=0.01, step=0.05,
+                    value=float(_entry.get("Price") or 0.01), key=f"pfe_price_{_idx}")
+                _ncomp = _ec4.text_input("Company", value=str(_entry.get("Company", "")),
+                    key=f"pfe_comp_{_idx}")
+                _saved = st.form_submit_button("Save", type="primary")
+            if _saved:
+                _hist[_idx] = {**_entry, "Side": _nside, "Quantity": int(_nqty),
+                               "Price": float(_nprice), "Company": _ncomp.strip()}
+                _holdings, _realized, _error = _recompute_portfolio_from_history()
+                if _error:
+                    st.error(_error)
+                else:
+                    st.session_state.custom_holdings = _holdings
+                    st.session_state.realized_pnl = _realized
+                    try:
+                        persist_stock_profile()
+                    except (sqlite3.Error, OSError) as exc:
+                        print(f"Stock profile save error: {type(exc).__name__}")
+                        st.error("Updated in this session, but could not be saved. Please retry.")
+                    else:
+                        st.success("Saved. Portfolio recalculated.")
+                        st.rerun(scope="app")
+            _confirming = st.session_state.get("pf_del_pending") == _idx
+            if _confirming:
+                _dc1, _dc2, _dc3 = st.columns([2, 1, 1], gap="small", vertical_alignment="center")
+                with _dc1:
+                    st.markdown("<span style='color:#dc2626;font-weight:700'>Sure? Ye entry delete ho jayegi.</span>", unsafe_allow_html=True)
+                with _dc2:
+                    if st.button("Yes, delete", key=f"pf_del_yes_{_idx}", type="primary", width="stretch"):
+                        del _hist[_idx]
+                        st.session_state.pf_del_pending = None
+                        _holdings, _realized, _error = _recompute_portfolio_from_history()
+                        if _error:
+                            st.error(_error)
+                        else:
+                            st.session_state.custom_holdings = _holdings
+                            st.session_state.realized_pnl = _realized
+                            try:
+                                persist_stock_profile()
+                            except (sqlite3.Error, OSError) as exc:
+                                print(f"Stock profile save error: {type(exc).__name__}")
+                                st.error("Deleted in this session, but could not be saved. Please retry.")
+                            else:
+                                st.success("Entry deleted. Portfolio recalculated.")
+                                st.rerun(scope="app")
+                with _dc3:
+                    if st.button("Cancel", key=f"pf_del_no_{_idx}", width="stretch"):
+                        st.session_state.pf_del_pending = None
+                        st.rerun(scope="app")
+            elif st.button("Delete entry", key=f"pf_del_{_idx}_{_tick}", width="stretch"):
+                st.session_state.pf_del_pending = _idx
                 st.rerun(scope="app")
 
 
@@ -2497,35 +2501,64 @@ def render_portfolio():
         col4.metric("Realized P&L", f"₹{st.session_state.realized_pnl:,.2f}")
         col5.metric("Positions", str(len(holdings_df)))
 
-        def _pos_green(v):
+        _spec_pf = [2.0, 0.8, 1.0, 1.0, 0.85, 1.0, 1.15, 1.15, 0.9, 0.7]
+        _heads_pf = ["Company", "Shares", "Avg cost", "Latest", "Day %", "Day P&L", "Market value", "Unrealized P&L", "Return %", "Edit"]
+        _div_pf = "border-left:1px solid #e5e7eb;padding-left:8px;min-height:1.4em"
+
+        def _pf_money(_v):
             try:
-                num = float(v)
-            except (TypeError, ValueError):
-                return ""
-            if pd.isna(num):
-                return ""
-            color = "#15803d" if num >= 0 else "#b91c1c"
-            return f"color: {color}; font-weight: 600"
+                _f = float(_v)
+            except Exception:
+                return "—"
+            return "N/A" if pd.isna(_f) else f"₹{_f:,.2f}"
 
-        def _styled_highlight(s):
-            # Styler.map may call this per-element (float) or per-Series
-            if isinstance(s, (pd.Series, pd.Index)):
-                return [_pos_green(v) for v in s]
-            return _pos_green(s)
+        def _pf_signed(_v, _money=False):
+            try:
+                _f = float(_v)
+            except Exception:
+                return "—"
+            if pd.isna(_f):
+                return "—"
+            _colr = "#16a34a" if _f > 0 else "#dc2626" if _f < 0 else "#64748b"
+            _arr = "▲" if _f > 0 else "▼" if _f < 0 else "●"
+            _txt = f"₹{_f:+,.2f}" if _money else f"{_f:+.2f}%"
+            return f"<span style='color:{_colr};font-weight:600'>{_arr} {_txt}</span>"
 
-        styled = holdings_df.style.format({
-            "Average cost": "₹{:,.2f}", "Latest price": "₹{:,.2f}",
-            "Day change %": "{:+.2f}%", "Day P&L (₹)": "{:+,.2f}",
-            "Market value": "₹{:,.2f}",
-            "Unrealized P&L": "{:+,.2f}", "Return %": "{:+.2f}%",
-        }, na_rep="N/A")
-        for _col in ("Day change %", "Day P&L (₹)", "Unrealized P&L", "Return %"):
-            if _col in holdings_df.columns:
-                styled = styled.map(_styled_highlight, subset=[_col])
-        st.dataframe(
-            styled,
-            width="stretch", hide_index=True, alt="Portfolio positions with latest prices and returns",
-        )
+        with st.container(border=True):
+            _hcols = st.columns(_spec_pf, gap="small")
+            for _hc, _hl in zip(_hcols, _heads_pf):
+                _hc.markdown(f"<div style='font-weight:700;color:#475569;{_div_pf}'>{_hl}</div>", unsafe_allow_html=True)
+            st.markdown("<hr style='margin:2px 0 6px 0'>", unsafe_allow_html=True)
+            for _rec in holdings_df.to_dict("records"):
+                _tick_pf = _rec.get("Ticker")
+                _cells = st.columns(_spec_pf, gap="small", vertical_alignment="center")
+                with _cells[0]:
+                    st.markdown(f"<div style='{_div_pf}'><b>{_html.escape(str(_rec.get('Company') or _tick_pf))}</b><br><span style='color:#64748b;font-size:0.85em'>{_html.escape(str(_tick_pf))}</span></div>", unsafe_allow_html=True)
+                with _cells[1]:
+                    st.markdown(f"<div style='{_div_pf}'>{_rec.get('Shares')}</div>", unsafe_allow_html=True)
+                with _cells[2]:
+                    st.markdown(f"<div style='{_div_pf}'>{_pf_money(_rec.get('Average cost'))}</div>", unsafe_allow_html=True)
+                with _cells[3]:
+                    st.markdown(f"<div style='{_div_pf}'>{_pf_money(_rec.get('Latest price'))}</div>", unsafe_allow_html=True)
+                with _cells[4]:
+                    st.markdown(f"<div style='{_div_pf}'>{_pf_signed(_rec.get('Day change %'))}</div>", unsafe_allow_html=True)
+                with _cells[5]:
+                    st.markdown(f"<div style='{_div_pf}'>{_pf_signed(_rec.get('Day P&L (₹)'), _money=True)}</div>", unsafe_allow_html=True)
+                with _cells[6]:
+                    st.markdown(f"<div style='{_div_pf}'>{_pf_money(_rec.get('Market value'))}</div>", unsafe_allow_html=True)
+                with _cells[7]:
+                    st.markdown(f"<div style='{_div_pf}'>{_pf_signed(_rec.get('Unrealized P&L'), _money=True)}</div>", unsafe_allow_html=True)
+                with _cells[8]:
+                    st.markdown(f"<div style='{_div_pf}'>{_pf_signed(_rec.get('Return %'))}</div>", unsafe_allow_html=True)
+                with _cells[9]:
+                    if st.button("Edit", icon=":material/edit:", key=f"pf_edit_{_tick_pf}", width="stretch"):
+                        if st.session_state.get("pf_edit_ticker") == _tick_pf:
+                            st.session_state.pf_edit_ticker = None
+                        else:
+                            st.session_state.pf_edit_ticker = _tick_pf
+                        st.session_state.pf_del_pending = None
+                        st.rerun(scope="app")
+                st.markdown("<hr style='margin:4px 0'>", unsafe_allow_html=True)
     if st.session_state.trade_history:
         with st.expander("Recent portfolio entries"):
             st.dataframe(
@@ -2540,7 +2573,7 @@ def render_portfolio():
 if selected_section == "Portfolio":
     st.subheader("Your portfolio")
     render_portfolio()
-    _render_portfolio_entry_editor()
+    _render_portfolio_ticker_editor()
 
 elif selected_section == "AI Trading Desk":
     render_ai_trading_desk(
