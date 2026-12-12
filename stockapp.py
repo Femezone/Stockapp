@@ -3092,79 +3092,62 @@ elif selected_section == "My watchlist":
                     if _fq or _f_filter != "All":
                         st.caption(f"{len(_rows)} / {len(_items)} stocks dikh rahe hain (filter laga hai).")
 
-                # --- Excel-grid table (vertical dividers) + 👁/✕ icons + ⬇ CSV ---
+                # --- Compact dataframe (Portfolio jaisa) + Open button column + neeche Delete ---
                 if _items and _rows:
-                    _spec = [1.0, 2.0, 1.0, 0.85, 0.85, 0.85, 1.1, 0.62, 0.52]
-                    _div = ("border-left:1px solid #e5e7eb;padding-left:8px;"
-                        "min-height:1.4em")
-                    _hcols = st.columns(_spec, gap="small")
-                    for _hc, _hl in zip(
-                        _hcols,
-                        ["Symbol", "Company", "Price", "Day %", "Week %", "Month %", "Pattern", "Open", "Del"],
-                    ):
-                        _hc.markdown(
-                            f"<div style='font-weight:700;color:#475569;{_div}'>{_hl}</div>",
-                            unsafe_allow_html=True,
+                    _wl_df = pd.DataFrame([{
+                        "Symbol": _r["sym"], "Company": _r["name"],
+                        "Price (₹)": _r["price"], "Day %": _r["day"],
+                        "Week %": _r["week"], "Month %": _r["month"],
+                        "Pattern": _r["pattern"], "Open": "Open",
+                    } for _r in _rows])
+                    st.dataframe(
+                        _wl_df.style.format({
+                            "Price (₹)": "₹{:,.2f}",
+                            "Day %": "{:+.2f}%", "Week %": "{:+.2f}%", "Month %": "{:+.2f}%",
+                        }, na_rep="—"),
+                        width="stretch", hide_index=True,
+                        alt=f"{_wname} watchlist compact table",
+                        column_config={"Open": st.column_config.ButtonColumn("Open", width="small")},
+                        on_select="rerun",
+                        selection_mode="single-row",
+                        key=f"wl_table_{_wname}",
+                    )
+                    _wl_event = st.session_state.get(f"wl_table_{_wname}") or {}
+                    _wl_sel = _wl_event.get("selection", {}).get("rows") if isinstance(_wl_event, dict) else None
+                    if _wl_sel:
+                        _sel_row = _rows[int(_wl_sel[0])]
+                        _wl_open_stock(dict(_sel_row["stock"]))
+                        st.rerun(scope="app")
+
+                    # --- Delete: chhota action row + confirm (galti se nahi katega) ---
+                    _wl_syms = [r["sym"] for r in _rows]
+                    _dw1, _dw2 = st.columns([3, 1], gap="small", vertical_alignment="bottom")
+                    with _dw1:
+                        _del_pick = st.selectbox(
+                            "Delete karne ke liye stock", _wl_syms,
+                            key=f"wl_del_pick_{_wname}",
                         )
-                    st.markdown("<hr style='margin:2px 0 6px 0'>", unsafe_allow_html=True)
-                    for _r in _rows:
-                        _sym = _r["sym"]
-                        _confirming = st.session_state.get("wl_del_pending") == _sym
-                        _c1, _c2, _c3, _c4, _c5, _c6, _c7, _c8, _c9 = st.columns(
-                            _spec, gap="small", vertical_alignment="center",
-                        )
-                        with _c1:
-                            st.markdown(f"<div style='{_div}'><b>{_html.escape(str(_sym))}</b></div>", unsafe_allow_html=True)
-                        with _c2:
-                            st.markdown(
-                                f"<div style='{_div}'><span title='{_html.escape(str(_r['name']))}'>{_html.escape(str(_r['name']))}</span></div>",
-                                unsafe_allow_html=True,
-                            )
-                        with _c3:
-                            st.markdown(
-                                f"<div style='{_div}'>{'₹{:,.2f}'.format(_r['price']) if _r['price'] is not None else '—'}</div>",
-                                unsafe_allow_html=True,
-                            )
-                        for _col, _val in ((_c4, _r["day"]), (_c5, _r["week"]), (_c6, _r["month"])):
-                            with _col:
-                                if _val is None:
-                                    st.markdown(f"<div style='{_div}'>—</div>", unsafe_allow_html=True)
-                                else:
-                                    _colr = "#16a34a" if _val > 0 else "#dc2626" if _val < 0 else "#64748b"
-                                    _arr = "▲" if _val > 0 else "▼" if _val < 0 else "●"
-                                    st.markdown(
-                                        f"<div style='{_div}'><span style='color:{_colr};font-weight:600'>{_arr} {_val:+.2f}%</span></div>",
-                                        unsafe_allow_html=True,
-                                    )
-                        with _c7:
-                            _pc = "#16a34a" if "Bullish" in _r["pattern"] else "#dc2626" if "Bearish" in _r["pattern"] else "#64748b"
-                            st.markdown(
-                                f"<div style='{_div}'><span style='color:{_pc}'>{_html.escape(str(_r['pattern']))}</span></div>",
-                                unsafe_allow_html=True,
-                            )
-                        with _c8:
-                            if _confirming:
-                                st.markdown("<span style='color:#dc2626;font-weight:700'>Sure?</span>", unsafe_allow_html=True)
-                            elif st.button(
-                                "Open", key=f"wl_view_{_wname}_{_sym}", width="stretch",
-                                on_click=_wl_open_stock, args=(dict(_r["stock"]),),
-                            ):
-                                pass
-                        with _c9:
-                            if _confirming:
-                                if st.button("✓", key=f"wl_del_yes_{_sym}", type="primary"):
-                                    _items[:] = [i for i in _items if i.get("symbol") != _sym]
+                    _pending = st.session_state.get("wl_del_pending") == _del_pick
+                    with _dw2:
+                        if _pending:
+                            _dy, _dn = st.columns(2, gap="small")
+                            with _dy:
+                                if st.button("Yes", key=f"wl_del_yes_{_del_pick}", type="primary", width="stretch"):
+                                    _items[:] = [i for i in _items if i.get("symbol") != _del_pick]
                                     st.session_state.wl_del_pending = None
                                     if _wl_save():
-                                        st.rerun()
-                                if st.button("↩", key=f"wl_del_no_{_sym}"):
+                                        st.rerun(scope="app")
+                            with _dn:
+                                if st.button("No", key=f"wl_del_no_{_del_pick}", width="stretch"):
                                     st.session_state.wl_del_pending = None
-                                    st.rerun()
-                            elif st.button("✕", key=f"wl_del_{_wname}_{_sym}"):
-                                st.session_state.wl_del_pending = _sym
-                                st.rerun()
-                        st.markdown("<hr style='margin:4px 0'>", unsafe_allow_html=True)
+                                    st.rerun(scope="app")
+                        elif st.button("Delete", key=f"wl_del_btn_{_wname}", width="stretch"):
+                            st.session_state.wl_del_pending = _del_pick
+                            st.rerun(scope="app")
+                    if _pending:
+                        st.caption(f"Pakka delete karna hai: {_del_pick}? Yes dabao to hat jayega.")
                 elif _items and not _rows:
+                    st.info("Is filter par koi stock nahi mil raha — filter badlo ya stock dropdown saaf karo.")
                     st.info("Is filter par koi stock nahi mil raha — filter badlo ya stock dropdown saaf karo.")
 
 elif selected_section == "Market leaders":
