@@ -548,12 +548,12 @@ def _render_alerts_panel() -> None:
             ))
             st.caption("Monitor sirf page khula rehne par chalta hai.")
 
-            st.markdown("#### 🌅 Pre-Market Briefing (market khulne se pehle)")
+            st.markdown("#### 🌅 Pre-Market Briefing")
             st.session_state.premarket_briefing_enabled = st.toggle(
                 "Send pre-market briefing at 08:30 IST (once/day)",
                 value=bool(st.session_state.get("premarket_briefing_enabled", True)),
                 key="premarket_toggle",
-                help="08:30-09:15 window me raat bhar ki badi khabrein + indices + top movers ek saath WhatsApp/Telegram par jayengi.",
+                help="Sent once daily at 08:30 IST: overnight headlines, indices and top movers via Telegram / WhatsApp.",
             )
 
 
@@ -1053,7 +1053,7 @@ def render_ai_trading_desk(
         # Show an info line outside the window so students know it exists
         if not in_premarket:
             if st.session_state.get("premarket_briefing_enabled"):
-                st.caption("🌅 Pre-market briefing: market khulne se pehle (08:30–09:15 IST) WhatsApp/Telegram par bhejega — page khula rakho.")
+                st.caption("🌅 Pre-market briefing · 08:30 IST · Telegram / WhatsApp — keep this page open")
             return
         if st.session_state.get("premarket_last_sent_date") == today_key:
             return  # already sent today
@@ -1086,8 +1086,8 @@ def render_ai_trading_desk(
         )
         brief_text = format_premarket_briefing(snaps_pm, breaking_pm, top_movers=movers_pm)
         st.info(
-            "🌅 **Pre-market briefing ready hai** — khabar wale sectors pehle check karo, phir chart/support. "
-            "WhatsApp/Telegram alerts ON hain to ye briefing wahan bhi jaayegi. Neeche NewsNow me live khabrein hain.",
+            "🌅 **Pre-market briefing ready** — review headline sectors first, then charts and support levels. "
+            "Sent to Telegram / WhatsApp if alerts are enabled. Live updates are in NewsNow below.",
             icon=":material/wb_sunny:",
         )
         if st.session_state.get("premarket_briefing_enabled") and (
@@ -1125,16 +1125,8 @@ def render_ai_trading_desk(
     # session_state by the settings widget at the bottom.
     resolved_key = resolve_gemini_api_key(st.session_state.ai_desk_gemini_key)
     use_ai = bool(st.session_state.get("ai_desk_use_ai", bool(resolved_key)))
-    if resolved_key:
-        st.caption(
-            f"🤖 Gemini AI active · Model: `{st.session_state.ai_desk_model}` "
-            "· settings neeche Settings & Connections me hain."
-        )
-    else:
-        st.caption(
-            "🤖 Gemini AI OFF — key nahi mili. Rule-based scan chalega; "
-            "key/model neeche Settings & Connections me set karo."
-        )
+    if not resolved_key:
+        st.caption("AI disabled — rule-based scan. Configure in Settings & Connections.")
 
     universe_options = list(dict.fromkeys(
         ([selected["symbol"]] if selected else [])
