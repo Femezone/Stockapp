@@ -1134,6 +1134,11 @@ def render_market_cap_watchlists():
             f"{len(all_tickers) - len(live_quotes)} stocks; those rows use screener snapshots."
         )
 
+    try:
+        _wm_map = _wm_pct_for_tickers(tuple(all_tickers))
+    except Exception:
+        _wm_map = {}
+
     watch_tabs = st.tabs(list(groups))
     for (group_name, rows), group_tab in zip(groups.items(), watch_tabs):
         with group_tab:
@@ -1153,6 +1158,8 @@ def render_market_cap_watchlists():
                     "Price (₹)": row["Price (₹)"],
                     "Change (₹)": row["Change (₹)"],
                     "Change (%)": row["Change (%)"],
+                    "Week %": _wm_map.get(row["Ticker"], (None, None))[0],
+                    "Month %": _wm_map.get(row["Ticker"], (None, None))[1],
                     "Quote time (IST)": format_india_time(row["Market time"]),
                 }
                 quote = live_quotes.get(row["Ticker"])
@@ -1170,7 +1177,7 @@ def render_market_cap_watchlists():
                     "Market cap (₹ Cr)": "₹{:,.0f}",
                     "Price (₹)": "₹{:,.2f}",
                     "Change (₹)": "{:+,.2f}",
-                    "Change (%)": "{:+.2f}%",
+                    "Change (%)": "{:+.2f}%", "Week %": "{:+.2f}%", "Month %": "{:+.2f}%",
                 }, na_rep="N/A"),
                 width="stretch",
                 hide_index=True,
@@ -1335,6 +1342,60 @@ def apply_portfolio_trade(holdings, ticker, name, quantity, price, side):
     return updated, realized, ""
 
 
+def _week_month_pct(hist):
+    """(week%, month%) from a Close history frame/series.
+    Week = vs 5 trading days ago, Month = vs 21 trading days ago
+    (Watchlist wali hi definition). Na mile to (None, None)."""
+    try:
+        if hist is None:
+            return (None, None)
+        if hasattr(hist, "columns"):
+            if "Close" not in hist:
+                return (None, None)
+            c = pd.Series(hist["Close"]).dropna().astype(float)
+        else:
+            c = pd.Series(hist).dropna().astype(float)
+        if len(c) < 2:
+            return (None, None)
+        live = float(c.iloc[-1])
+        def _pct(n):
+            return (live / float(c.iloc[-n]) - 1) * 100 if len(c) >= n else None
+        return (_pct(6), _pct(22))
+    except Exception:
+        return (None, None)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _wm_pct_for_tickers(tickers):
+    """Batch: {ticker: (week%, month%)} — Market Leaders ke liye (3mo data)."""
+    out = {}
+    try:
+        tickers = [t for t in tickers if t]
+        if not tickers:
+            return out
+        dl = yf.download(tickers, period="3mo", interval="1d", auto_adjust=False,
+                         progress=False, threads=True, timeout=25, group_by="ticker")
+        for t in tickers:
+            try:
+                h = None
+                if dl is not None and not dl.empty:
+                    if isinstance(dl.columns, pd.MultiIndex):
+                        if t in dl.columns.get_level_values(0):
+                            h = dl[t]
+                    elif len(tickers) == 1:
+                        h = dl
+                    elif "Close" in dl:
+                        h = dl
+                h = h.dropna(subset=["Close"]) if h is not None and not h.empty else None
+                if h is not None and len(h) >= 6:
+                    out[t] = _week_month_pct(h)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return out
+
+
 def portfolio_df(holdings):
     rows = []
     quote_warning = ""
@@ -1365,10 +1426,12 @@ def portfolio_df(holdings):
             market_value = asset["shares"] * latest
             cost = asset["shares"] * asset["avg_cost"]
             day_change_val = asset["shares"] * latest * (change_pct / 100.0) / (1.0 + change_pct / 100.0) if (1.0 + change_pct / 100.0) else 0.0
+            _wk_pf, _mo_pf = _week_month_pct(data.get("history"))
             rows.append({
                 "Company": asset["name"], "Ticker": asset["ticker"],
                 "Shares": asset["shares"], "Average cost": asset["avg_cost"],
                 "Latest price": latest, "Day change %": change_pct,
+                "Week %": _wk_pf, "Month %": _mo_pf,
                 "Day P&L (₹)": day_change_val,
                 "Quote time": format_india_time(quote_time),
                 "Market value": market_value, "Unrealized P&L": market_value - cost,
@@ -1379,7 +1442,7 @@ def portfolio_df(holdings):
             rows.append({
                 "Company": asset["name"], "Ticker": asset["ticker"],
                 "Shares": asset["shares"], "Average cost": asset["avg_cost"],
-                "Latest price": np.nan, "Day change %": np.nan, "Day P&L (₹)": np.nan,
+                "Latest price": np.nan, "Day change %": np.nan, "Week %": np.nan, "Month %": np.nan, "Day P&L (₹)": np.nan,
                 "Quote time": "Unavailable",
                 "Market value": np.nan, "Unrealized P&L": np.nan,
                 "Return %": np.nan, "Technical view": data.get("error", "Price unavailable"),
@@ -2547,11 +2610,11 @@ def render_portfolio():
         _pf_view["Edit"] = "Edit"
         styled = _pf_view.style.format({
             "Average cost": "₹{:,.2f}", "Latest price": "₹{:,.2f}",
-            "Day change %": "{:+.2f}%", "Day P&L (₹)": "{:+,.2f}",
+            "Day change %": "{:+.2f}%", "Week %": "{:+.2f}%", "Month %": "{:+.2f}%", "Day P&L (₹)": "{:+,.2f}",
             "Market value": "₹{:,.2f}",
             "Unrealized P&L": "{:+,.2f}", "Return %": "{:+.2f}%",
         }, na_rep="N/A")
-        for _col in ("Day change %", "Day P&L (₹)", "Unrealized P&L", "Return %"):
+        for _col in ("Day change %", "Week %", "Month %", "Day P&L (₹)", "Unrealized P&L", "Return %"):
             if _col in _pf_view.columns:
                 styled = styled.map(_styled_highlight, subset=[_col])
         _pf_event = st.dataframe(
