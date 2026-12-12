@@ -3043,17 +3043,20 @@ elif selected_section == "My watchlist":
                 with _f_drop:
                     _f_pick = st.selectbox(
                         "Stock", _stock_opts, key=f"wl_filter_stock_{_wname}",
+                        label_visibility="collapsed",
                     )
                 _f_query = "" if _f_pick == "All" else _f_pick
                 with _f_mode:
                     _f_filter = st.selectbox(
                         "Filter", ["All", "▲ Gainers (Day+)", "▼ Losers (Day−)", "▲ Bullish pattern"],
                         key=f"wl_filter_mode_{_wname}",
+                        label_visibility="collapsed",
                     )
                 with _f_sort:
                     _f_sort_by = st.selectbox(
                         "Sort", ["Day % (high→low)", "Week %", "Month %", "Price", "Name A–Z"],
                         key=f"wl_sort_{_wname}",
+                        label_visibility="collapsed",
                     )
 
                 with _f_dl:
@@ -3062,7 +3065,6 @@ elif selected_section == "My watchlist":
                         file_name=f"{_wname.replace(' ', '_').lower()}.csv",
                         mime="text/csv", key=f"wl_csv_{_wname}", width="stretch",
                     )
-                st.divider()
                 # --- Rows data + filter/sort (Table ya Cards dono isi par) ---
                 if not _items:
                     st.info(f"{_wname} khaali hai — pehla stock add karo upar se.")
