@@ -2884,9 +2884,9 @@ elif selected_section == "My watchlist":
         elif _live < _ema50 and _ema50 <= _ema200 and _rsi <= 45:
             _pat = "▼ Bearish"
         elif _rsi >= 75:
-            _pat = "🔥 Overbought"
+            _pat = "Overbought"
         elif _rsi <= 30:
-            _pat = "❄ Oversold"
+            _pat = "Oversold"
         else:
             _pat = "→ Sideways"
         return (_live, _pct(2), _pct(6), _pct(22), _pat)
@@ -2908,7 +2908,7 @@ elif selected_section == "My watchlist":
         _is_editing = st.session_state.get("wl_edit_idx") == _bi
         with _bar[_bi]:
             with st.container(border=True):
-                _name_col, _pen_col = st.columns([3, 0.55], gap="small", vertical_alignment="center")
+                _name_col, _pen_col = st.columns([2.4, 1], gap="small", vertical_alignment="center")
                 with _name_col:
                     if _is_editing:
                         st.text_input(
@@ -2940,7 +2940,7 @@ elif selected_section == "My watchlist":
                         if st.button("✕", key=f"wl_rename_cancel_{_bi}"):
                             st.session_state.wl_edit_idx = None
                             st.rerun()
-                    elif st.button("✏️", key=f"wl_pencil_{_bi}"):
+                    elif st.button("Edit", key=f"wl_pencil_{_bi}", width="stretch"):
                         st.session_state.wl_active_idx = _bi
                         st.session_state.wl_edit_idx = _bi
                         st.rerun()
@@ -3015,7 +3015,7 @@ elif selected_section == "My watchlist":
             st.divider()
             # --- Rows data + filter/sort (Table ya Cards dono isi par) ---
             if not _items:
-                st.info(f"👀 {_wname} khaali hai — pehla stock add karo upar se.")
+                st.info(f"{_wname} khaali hai — pehla stock add karo upar se.")
                 _rows = []
             else:
                 _rows = []
@@ -3058,7 +3058,7 @@ elif selected_section == "My watchlist":
                 _dl_col, _sp_col = st.columns([1, 4], gap="small")
                 with _dl_col:
                     st.download_button(
-                        "⬇ CSV", data=_csv_df.to_csv(index=False).encode("utf-8"),
+                        "Download CSV", data=_csv_df.to_csv(index=False).encode("utf-8"),
                         file_name=f"{_wname.replace(' ', '_').lower()}.csv",
                         mime="text/csv", key=f"wl_csv_{_wname}", width="stretch",
                     )
@@ -3069,7 +3069,7 @@ elif selected_section == "My watchlist":
                     _hcols = st.columns(_spec, gap="small")
                     for _hc, _hl in zip(
                         _hcols,
-                        ["Symbol", "Company", "Price", "Day %", "Week %", "Month %", "Pattern", "👁", "✕"],
+                        ["Symbol", "Company", "Price", "Day %", "Week %", "Month %", "Pattern", "Open", "Del"],
                     ):
                         _hc.markdown(
                             f"<div style='font-weight:700;color:#475569;{_div}'>{_hl}</div>",
@@ -3114,10 +3114,11 @@ elif selected_section == "My watchlist":
                         with _c8:
                             if _confirming:
                                 st.markdown("<span style='color:#dc2626;font-weight:700'>Sure?</span>", unsafe_allow_html=True)
-                            elif st.button("👁", key=f"wl_view_{_wname}_{_sym}"):
+                            elif st.button("Open", key=f"wl_view_{_wname}_{_sym}", width="stretch"):
                                 st.session_state.selected_stock = dict(_r["stock"])
                                 st.session_state.stock_search_results = []
-                                st.rerun()
+                                st.session_state.stock_dashboard_nav = SECTION_LABELS["Company analysis"]
+                                st.rerun(scope="app")
                         with _c9:
                             if _confirming:
                                 if st.button("✓", key=f"wl_del_yes_{_sym}", type="primary"):
