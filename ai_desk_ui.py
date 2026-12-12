@@ -694,7 +694,7 @@ def _execute_three_agent_cycle(
         return news_rows, mom_rows, bundles, mom_note
 
     if show_live_status:
-        with st.status(":shimmer[Running 3-agent trading cycle...]", type="compact", expanded=True) as status_box:
+        with st.status(":shimmer[Running 3-agent trading cycle...]", type="compact", expanded=False) as status_box:
             with st.status(
                 "Agent 1 · News & Sentiment (08:30–15:30 IST)",
                 type="step",
@@ -883,7 +883,7 @@ def render_ai_trading_desk(
     _agent_card(
         w4, icon="🛡️", name="Agent 3 · Risk", window="Execution & alerts",
         value=st.session_state.ai_last_scan_ist or "Not run yet",
-        note=f"{len(st.session_state.alert_dispatch_log)} alerts sent",
+        note=f"{len(st.session_state.alert_dispatch_log)} alert{'s' if len(st.session_state.alert_dispatch_log) != 1 else ''} sent",
         accent="#16a34a", active=bool(st.session_state.alert_dispatch_log),
     )
 
