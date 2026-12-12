@@ -2517,9 +2517,8 @@ def render_portfolio():
                 return [_pos_green(v) for v in s]
             return _pos_green(s)
 
-        # Pehle jaisa compact dataframe — sirf aakhir me Edit button column
-        _pf_cols = [c for c in holdings_df.columns if c not in ("Quote time", "Technical view")]
-        _pf_view = holdings_df[_pf_cols].copy()
+        # Pehle jaisa compact dataframe — saare purane columns + aakhir me Edit button column
+        _pf_view = holdings_df.copy()
         _pf_view["Edit"] = "Edit"
         styled = _pf_view.style.format({
             "Average cost": "₹{:,.2f}", "Latest price": "₹{:,.2f}",
