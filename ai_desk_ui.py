@@ -123,6 +123,7 @@ def _ensure_desk_state() -> None:
     st.session_state.setdefault("ai_momentum_rows", [])
     st.session_state.setdefault("ai_momentum_note", "")
     st.session_state.setdefault("ai_candidate_bundles", [])
+    st.session_state.setdefault("shadow_signals", [])
     st.session_state.setdefault("ai_desk_result", None)
     st.session_state.setdefault("ai_desk_qa", [])
     st.session_state.setdefault("ai_execution_log", [])
@@ -557,6 +558,61 @@ def _render_alerts_panel() -> None:
             )
 
 
+def _record_shadow_signals(bundles, *, timeframe: str, persist_profile_fn) -> int:
+    """Save fresh BUY/SELL recommendations to the shadow tracker.
+
+    Accuracy test only: no order is placed and no paper position is created.
+    Returns how many *new* records were added (replays/dedupes add 0).
+    """
+    try:
+        from signal_tracker import build_signal_records, merge_records
+
+        now = now_ist()
+        horizon = 30 if "Swing" in str(timeframe or "") else 10
+        fresh = build_signal_records(
+            bundles,
+            recorded_at=now.strftime("%Y-%m-%d %H:%M:%S"),
+            horizon_days=horizon,
+            timeframe=str(timeframe or ""),
+        )
+        if not fresh:
+            return 0
+        merged, added = merge_records(st.session_state.get("shadow_signals", []), fresh)
+        if added:
+            st.session_state["shadow_signals"] = merged[-1000:]
+            try:
+                persist_profile_fn()
+            except Exception as exc:
+                print(f"Shadow signal save error: {type(exc).__name__}")
+        return added
+    except Exception as exc:
+        print(f"Shadow signal tracking error: {type(exc).__name__}")
+        return 0
+
+
+def _fetch_daily_bars(ticker: str) -> list[dict[str, Any]]:
+    """Last ~45 daily bars as plain dicts for outcome checking."""
+    try:
+        import yfinance as yf
+
+        hist = yf.Ticker(ticker).history(period="3mo", interval="1d", auto_adjust=False)
+        if hist is None or hist.empty or "Close" not in hist:
+            return []
+        close = hist["Close"].astype(float)
+        high = hist["High"].astype(float) if "High" in hist else close
+        low = hist["Low"].astype(float) if "Low" in hist else close
+        out = []
+        for ts, cl, hi, lo in zip(close.index, close, high, low):
+            try:
+                day = pd.Timestamp(ts).strftime("%Y-%m-%d")
+            except Exception:
+                day = str(ts)[:10]
+            out.append({"date": day, "close": float(cl), "high": float(hi), "low": float(lo)})
+        return out
+    except Exception:
+        return []
+
+
 def _cycle_cache_key(tickers, interval, min_vol_ratio, min_move_pct, capital,
                      max_risk_pct, max_alloc_pct, product, timeframe, user_notes,
                      use_ai, model) -> str:
@@ -593,6 +649,7 @@ def _execute_three_agent_cycle(
     use_ai: bool,
     force_outside_hours: bool,
     show_live_status: bool = True,
+    persist_profile_fn: Callable[[], None] | None = None,
 ) -> None:
     """Run Agent 1 (08:30-15:30 News), Agent 2 (Live Momentum/Volume), and Agent 3 (Risk & Alerts).
 
@@ -785,6 +842,12 @@ def _execute_three_agent_cycle(
 
     st.session_state.ai_last_scan_ist = now_ist().strftime("%Y-%m-%d %H:%M:%S IST")
     st.session_state.ai_candidate_bundles = bundles
+    _added_shadow = 0
+    if persist_profile_fn is not None:
+        _added_shadow = _record_shadow_signals(
+            bundles, timeframe=timeframe, persist_profile_fn=persist_profile_fn)
+    if _added_shadow:
+        st.caption(f"Signal Tracker: {_added_shadow} new recommendation(s) recorded for accuracy testing.")
     if bundles:
         st.session_state.ai_desk_result = bundles[0]
         st.session_state.ai_desk_qa = []
@@ -1250,6 +1313,7 @@ def render_ai_trading_desk(
             use_ai=use_ai,
             force_outside_hours=force_outside,
             show_live_status=True,
+            persist_profile_fn=persist_profile_fn,
         )
 
     # --- Top signals at a glance (right after a scan) ---
@@ -1295,6 +1359,7 @@ def render_ai_trading_desk(
                     use_ai=use_ai,
                     force_outside_hours=st.session_state.ai_force_outside_hours,
                     show_live_status=False,
+                    persist_profile_fn=persist_profile_fn,
                 )
                 st.caption(f"Auto-scan updated at {now_ist().strftime('%H:%M:%S IST')}")
             else:
@@ -1303,12 +1368,13 @@ def render_ai_trading_desk(
         _auto_scan_fragment()
 
     # Sub-tabs for the 3 agents + logs
-    t_risk, t_news, t_mom, t_logs = st.tabs(
+    t_risk, t_news, t_mom, t_logs, t_track = st.tabs(
         [
             "Risk & Execution Manager",
             "1. News & Sentiment (08:30–15:30)",
             "2. Momentum & Volume Scanner",
             "Alerts, Orders & Q&A",
+            "Signal Tracker",
         ]
     )
 
@@ -1672,6 +1738,110 @@ def render_ai_trading_desk(
                     st.write(qa["q"])
                 with st.chat_message("assistant", avatar=":material/smart_toy:"):
                     st.write(qa["a"])
+
+    with t_track:
+        # --- Shadow Signal Tracker: accuracy test only, no orders placed ---
+        st.markdown("#### Signal Tracker")
+        st.caption(
+            "Every BUY/SELL recommendation is recorded automatically. "
+            "'Check outcomes' tallies it against actual market bars. "
+            "No orders are placed from here."
+        )
+        _shadow = st.session_state.get("shadow_signals", []) or []
+        try:
+            from signal_tracker import evaluate_records as _eval_records, summarize as _summarize
+        except Exception:
+            _eval_records = _summarize = None
+
+        _summary = _summarize(_shadow) if _summarize else {
+            "recorded": len(_shadow), "open": 0, "closed": 0,
+            "target_hits": 0, "sl_hits": 0, "time_exits": 0,
+            "win_rate_pct": None, "net_pnl": 0.0, "net_r": 0.0,
+        }
+        _m1, _m2, _m3, _m4, _m5, _m6 = st.columns(6)
+        _m1.metric("Recorded", str(_summary.get("recorded", 0)))
+        _m2.metric("Open", str(_summary.get("open", 0)))
+        _m3.metric("Closed", str(_summary.get("closed", 0)))
+        _m4.metric("Win rate", "—" if _summary.get("win_rate_pct") is None else f"{_summary['win_rate_pct']:.1f}%")
+        _m5.metric("Net P&L (gross)", f"₹{_summary.get('net_pnl', 0):,.2f}")
+        _m6.metric("Net R", f"{_summary.get('net_r', 0):+.2f}R")
+        st.caption(
+            f"Target hits {_summary.get('target_hits', 0)} · SL hits {_summary.get('sl_hits', 0)} · "
+            f"Time exits {_summary.get('time_exits', 0)}"
+        )
+
+        _chk_col, _dl_col = st.columns([1.4, 1])
+        if _chk_col.button(
+            "Check outcomes against market data",
+            icon=":material/fact_check:",
+            type="primary",
+            disabled=not _shadow or _eval_records is None,
+            key="shadow_check_btn",
+        ):
+            _open_tickers = sorted({r.get("ticker") for r in _shadow if r.get("status") == "OPEN" and r.get("ticker")})
+            _bars = {}
+            with st.spinner("Fetching daily bars…"):
+                for _tk in _open_tickers:
+                    _bars[_tk] = _fetch_daily_bars(_tk)
+            _updated = _eval_records(
+                _shadow, _bars,
+                checked_at=now_ist().strftime("%Y-%m-%d %H:%M:%S"),
+            )
+            if _updated != _shadow:
+                st.session_state["shadow_signals"] = _updated
+                try:
+                    persist_profile_fn()
+                except Exception as exc:
+                    st.warning(f"Outcomes updated in this session, but could not be saved ({type(exc).__name__}).")
+            st.rerun(scope="app")
+
+        _rows_track = []
+        for _r in reversed(_shadow):
+            _rows_track.append({
+                "Date": str(_r.get("recorded_date") or ""),
+                "Ticker": _r.get("ticker") or "",
+                "Action": _r.get("action") or "",
+                "Entry ₹": _r.get("entry"),
+                "SL ₹": _r.get("stop_loss"),
+                "Target ₹": _r.get("target"),
+                "Qty": _r.get("qty"),
+                "Conviction": _r.get("conviction"),
+                "Status": _r.get("status") or "OPEN",
+                "Exit ₹": _r.get("exit_price"),
+                "Exit Date": _r.get("exit_date") or "",
+                "Bars": _r.get("bars_held"),
+                "P&L ₹/share": _r.get("pnl_per_share"),
+                "Net P&L ₹": _r.get("net_pnl"),
+                "R": _r.get("r_multiple"),
+                "Mark ₹": _r.get("mark_price"),
+                "MFE %": _r.get("mfe_pct"),
+                "MAE %": _r.get("mae_pct"),
+            })
+        _track_df = pd.DataFrame(_rows_track)
+        with _dl_col:
+            st.download_button(
+                "↓ CSV",
+                data=_track_df.to_csv(index=False).encode("utf-8"),
+                file_name="signal_tracker.csv",
+                mime="text/csv",
+                key="shadow_csv_btn",
+                disabled=_track_df.empty,
+                width="stretch",
+            )
+        if _track_df.empty:
+            st.info("No recommendations recorded yet. Run a scan — BUY/SELL signals will appear here automatically.")
+        else:
+            st.dataframe(
+                _track_df.style.format({
+                    "Entry ₹": "₹{:,.2f}", "SL ₹": "₹{:,.2f}", "Target ₹": "₹{:,.2f}",
+                    "Exit ₹": "₹{:,.2f}", "Mark ₹": "₹{:,.2f}",
+                    "P&L ₹/share": "{:+,.2f}", "Net P&L ₹": "{:+,.2f}",
+                    "R": "{:+.2f}", "MFE %": "{:+.1f}%", "MAE %": "{:+.1f}%",
+                }, na_rep="—"),
+                width="stretch", hide_index=True,
+                alt="Shadow signal tracker: recommendations recorded and tallied against actual market outcomes",
+            )
+            st.caption("Gross P&L before brokerage and taxes. SL is assumed first if one bar touches both SL and target.")
 
     # NOTE: Settings (Gemini/Kite/Alerts) now live on their own sidebar
     # page — see render_settings_page() below. Nothing renders here.

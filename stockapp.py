@@ -400,7 +400,7 @@ if "personal_watchlist" not in st.session_state:
 # (Opportunities, Long-Term scan, News, AI Desk universe) keeps working
 # unchanged. Old profiles migrate into "Watchlist 1" on load.
 WATCHLIST_COUNT = 7
-DISCOVERY_WATCHLIST_NAME = "🚀 Discovery"
+DISCOVERY_WATCHLIST_NAME = " Discovery"
 WATCHLIST_DEFAULT_NAMES = [
     "Watchlist 1", "Watchlist 2", "Watchlist 3",
     "Watchlist 4", "Watchlist 5", "Watchlist 6",
@@ -693,6 +693,7 @@ def persist_stock_profile():
         "realized_pnl": st.session_state.realized_pnl,
         "trade_history": st.session_state.trade_history,
         "ai_execution_log": st.session_state.ai_execution_log,
+        "shadow_signals": st.session_state.get("shadow_signals", []),
     })
 
 
@@ -1706,6 +1707,9 @@ if st.session_state.stock_profile_loaded_for != st.session_state.stock_user_emai
         watchlist = saved_profile.get("personal_watchlist", [])
         trade_history = saved_profile.get("trade_history", [])
         ai_execution_log = saved_profile.get("ai_execution_log", [])
+        shadow_signals = saved_profile.get("shadow_signals", [])
+        if not (isinstance(shadow_signals, list) and all(isinstance(item, dict) for item in shadow_signals)):
+            raise ValueError("Saved shadow signal log has invalid fields.")
         realized_pnl = _number(saved_profile.get("realized_pnl", 0.0))
         if (
             not isinstance(holdings, list)
@@ -1732,6 +1736,7 @@ if st.session_state.stock_profile_loaded_for != st.session_state.stock_user_emai
     st.session_state.realized_pnl = realized_pnl
     st.session_state.trade_history = trade_history
     st.session_state.ai_execution_log = ai_execution_log
+    st.session_state.shadow_signals = shadow_signals
     st.session_state.stock_profile_loaded_for = st.session_state.stock_user_email
 
 # Left Sidebar Navigation for Sections.
@@ -1813,6 +1818,7 @@ with st.sidebar:
         st.session_state.realized_pnl = 0.0
         st.session_state.trade_history = []
         st.session_state.ai_execution_log = []
+        st.session_state.shadow_signals = []
         if oidc_user is not None and getattr(oidc_user, "is_logged_in", False):
             st.logout()
         st.rerun()
@@ -3332,7 +3338,7 @@ elif selected_section == "My watchlist":
                         placeholder="RELIANCE.NS, DIXON.NS\nTCS, INFY...",
                         height=80,
                     )
-                    if st.button("Import to 🚀 Discovery", key="wl_import_btn", type="primary"):
+                    if st.button("Import to  Discovery", key="wl_import_btn", type="primary"):
                         try:
                             from trading_agents import clean_ticker_symbol as _cts
                         except Exception:
@@ -3394,7 +3400,7 @@ elif selected_section == "My watchlist":
                         if _added:
                             _items.extend(_added)
                             if _wl_save():
-                                st.success(f"{len(_added)} tickers added to 🚀 Discovery.")
+                                st.success(f"{len(_added)} tickers added to  Discovery.")
                                 if _invalid:
                                     st.caption("Skipped invalid tokens: " + ", ".join(list(dict.fromkeys(_invalid))[:10]))
                                 st.rerun(scope="app")
