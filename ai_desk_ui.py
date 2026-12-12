@@ -680,6 +680,14 @@ def _execute_three_agent_cycle(
                 _cached_cycle["bundles"][0]["strategist"],
                 _cached_cycle["bundles"][0]["live"],
             )
+        # Cached replay par bhi shadow-record karo (same date+levels dedupe
+        # hota hai, duplicate record nahi banega).
+        if persist_profile_fn is not None:
+            _added_shadow = _record_shadow_signals(
+                _cached_cycle["bundles"], timeframe=timeframe,
+                persist_profile_fn=persist_profile_fn)
+            if _added_shadow:
+                st.caption(f"Signal Tracker: {_added_shadow} new recommendation(s) recorded for accuracy testing.")
         st.caption("♻️ Same inputs — pichla scan result reuse kiya (Gemini dobara nahi chalaya). Naya scan chahiye to params badlo ya 15 min wait karo.")
         return
     session = market_session_status()
@@ -848,6 +856,12 @@ def _execute_three_agent_cycle(
             bundles, timeframe=timeframe, persist_profile_fn=persist_profile_fn)
     if _added_shadow:
         st.caption(f"Signal Tracker: {_added_shadow} new recommendation(s) recorded for accuracy testing.")
+    elif bundles:
+        _hold_tickers = ", ".join(
+            f"{(b.get('ticker') or '')}:{(b.get('strategist') or {}).get('action', '?')}"
+            for b in bundles if isinstance(b, dict)
+        )
+        st.caption(f"Signal Tracker: 0 new recommendation(s) recorded — scan ke signals: {_hold_tickers}. Sirf BUY/SELL record hote hain.")
     if bundles:
         st.session_state.ai_desk_result = bundles[0]
         st.session_state.ai_desk_qa = []
