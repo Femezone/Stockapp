@@ -390,6 +390,21 @@ if "market_ticker_map" not in st.session_state:
     st.session_state.market_ticker_map = {}
 if "personal_watchlist" not in st.session_state:
     st.session_state.personal_watchlist = []
+# Multi-watchlist storage: 6 named lists side by side. `personal_watchlist`
+# stays as the flattened union of all lists so the rest of the app
+# (Opportunities, Long-Term scan, News, AI Desk universe) keeps working
+# unchanged. Old profiles migrate into "Watchlist 1" on load.
+WATCHLIST_COUNT = 6
+WATCHLIST_DEFAULT_NAMES = [
+    "Watchlist 1", "Watchlist 2", "Watchlist 3",
+    "Watchlist 4", "Watchlist 5", "Watchlist 6",
+]
+if "watchlists" not in st.session_state:
+    st.session_state.watchlists = {name: [] for name in WATCHLIST_DEFAULT_NAMES}
+if "watchlist_names" not in st.session_state:
+    st.session_state.watchlist_names = list(WATCHLIST_DEFAULT_NAMES)
+if "active_watchlist_idx" not in st.session_state:
+    st.session_state.active_watchlist_idx = 0
 if "stock_search_results" not in st.session_state:
     st.session_state.stock_search_results = []
 if "stock_search_error" not in st.session_state:
@@ -598,13 +613,54 @@ def save_stock_profile(email, profile):
         )
 
 
+def _sync_personal_watchlist():
+    """Flatten the 6 named watchlists into `personal_watchlist` (deduped,
+    order preserved) so scans/news/AI-desk keep using one union list."""
+    seen, flat = set(), []
+    for _name in st.session_state.get("watchlist_names", WATCHLIST_DEFAULT_NAMES):
+        for _item in st.session_state.get("watchlists", {}).get(_name, []):
+            _sym = _item.get("symbol") if isinstance(_item, dict) else None
+            if _sym and _sym not in seen:
+                seen.add(_sym)
+                flat.append(_item)
+    st.session_state.personal_watchlist = flat
+    return flat
+
+
+def _watchlists_from_profile(saved):
+    """Return (watchlists_dict, names_list) from a saved profile,
+    migrating the old single `personal_watchlist` into Watchlist 1."""
+    names = saved.get("watchlist_names")
+    if not (isinstance(names, list) and names and all(isinstance(n, str) and n.strip() for n in names)):
+        names = list(WATCHLIST_DEFAULT_NAMES)
+    names = names[:WATCHLIST_COUNT]
+    while len(names) < WATCHLIST_COUNT:
+        names.append(WATCHLIST_DEFAULT_NAMES[len(names)])
+    raw = saved.get("watchlists")
+    lists = {}
+    if isinstance(raw, dict):
+        for n in names:
+            items = raw.get(n)
+            lists[n] = [i for i in items if isinstance(i, dict) and i.get("symbol")] if isinstance(items, list) else []
+    else:
+        old = saved.get("personal_watchlist")
+        old = [i for i in old if isinstance(i, dict) and i.get("symbol")] if isinstance(old, list) else []
+        lists = {n: [] for n in names}
+        if old:
+            lists[names[0]] = old
+    return lists, names
+
+
 def persist_stock_profile():
     email = st.session_state.stock_user_email
     if not email:
         raise RuntimeError("Cannot save stock data without an authenticated account.")
+    _sync_personal_watchlist()
     save_stock_profile(email, {
         "custom_holdings": st.session_state.custom_holdings,
         "personal_watchlist": st.session_state.personal_watchlist,
+        "watchlists": st.session_state.watchlists,
+        "watchlist_names": st.session_state.watchlist_names,
         "realized_pnl": st.session_state.realized_pnl,
         "trade_history": st.session_state.trade_history,
         "ai_execution_log": st.session_state.ai_execution_log,
@@ -1575,8 +1631,12 @@ if st.session_state.stock_profile_loaded_for != st.session_state.stock_user_emai
         print(f"Stock profile load error: {type(exc).__name__}")
         st.error("Could not load your saved portfolio. Please retry or contact support.")
         st.stop()
+    _wl_lists, _wl_names = _watchlists_from_profile(saved_profile)
+    st.session_state.watchlists = _wl_lists
+    st.session_state.watchlist_names = _wl_names
+    st.session_state.active_watchlist_idx = 0
     st.session_state.custom_holdings = holdings
-    st.session_state.personal_watchlist = watchlist
+    _sync_personal_watchlist()
     st.session_state.realized_pnl = realized_pnl
     st.session_state.trade_history = trade_history
     st.session_state.ai_execution_log = ai_execution_log
@@ -1618,6 +1678,9 @@ with st.sidebar:
         st.session_state.stock_profile_loaded_for = ""
         st.session_state.custom_holdings = []
         st.session_state.personal_watchlist = []
+        st.session_state.watchlists = {name: [] for name in WATCHLIST_DEFAULT_NAMES}
+        st.session_state.watchlist_names = list(WATCHLIST_DEFAULT_NAMES)
+        st.session_state.active_watchlist_idx = 0
         st.session_state.realized_pnl = 0.0
         st.session_state.trade_history = []
         st.session_state.ai_execution_log = []
@@ -1762,11 +1825,32 @@ if selected and selected_section == "Portfolio":
     # (no separate heading/caption lines), so the card takes ~half the
     # vertical space it used to.
     with st.container(border=True):
-        is_saved = any(
-            item["symbol"] == ticker
-            for item in st.session_state.personal_watchlist
+        # 6 named watchlists: stock ko kis list mein add karna hai, yahi se chuno.
+        _wl_names_all = list(st.session_state.watchlist_names) or list(WATCHLIST_DEFAULT_NAMES)
+        _wl_default_idx = st.session_state.active_watchlist_idx
+        if not (0 <= _wl_default_idx < len(_wl_names_all)):
+            _wl_default_idx = 0
+        _wl_target_col, _wl_info_col = st.columns([2.2, 3], gap="small", vertical_alignment="bottom")
+        with _wl_target_col:
+            wl_target_name = st.selectbox(
+                "Watchlist",
+                _wl_names_all,
+                index=_wl_default_idx,
+                key=f"wl_target_{ticker}",
+            )
+        _wl_in_target = any(
+            i.get("symbol") == ticker
+            for i in st.session_state.watchlists.get(wl_target_name, [])
         )
-        button_label = "Remove from watchlist" if is_saved else "Add to watchlist"
+        _wl_owner_now = [
+            _n for _n in _wl_names_all
+            if any(i.get("symbol") == ticker for i in st.session_state.watchlists.get(_n, []))
+        ]
+        with _wl_info_col:
+            if _wl_owner_now:
+                st.caption(f"✓ Is stock in watchlist(s): {', '.join(_wl_owner_now)}")
+            else:
+                st.caption("Abhi kisi watchlist mein nahi hai — neeche se add karo.")
         _name_col, _price_col, _chg_col, _wl_col = st.columns(
             [3, 1.15, 1.15, 1.35], gap="small", vertical_alignment="bottom",
         )
@@ -1791,20 +1875,27 @@ if selected and selected_section == "Portfolio":
             else:
                 _chg_col.caption("—")
         with _wl_col:
-            if st.button(button_label, key=f"add_watchlist_{ticker}", width="stretch"):
-                if is_saved:
-                    st.session_state.personal_watchlist = [
-                        item for item in st.session_state.personal_watchlist
-                        if item["symbol"] != ticker
-                    ]
-                else:
-                    st.session_state.personal_watchlist.append(selected)
+            _wl_btn_label = (
+                f"{wl_target_name} se hatayo"
+                if _wl_in_target
+                else f"{wl_target_name} mein add karo"
+            )
+            if st.button(_wl_btn_label, key=f"add_watchlist_{ticker}", width="stretch"):
+                _lst = st.session_state.watchlists.setdefault(wl_target_name, [])
+                if _wl_in_target:
+                    _lst[:] = [i for i in _lst if i.get("symbol") != ticker]
+                elif all(i.get("symbol") != ticker for i in _lst):
+                    _lst.append(dict(selected))
+                _sync_personal_watchlist()
                 try:
                     persist_stock_profile()
                 except (sqlite3.Error, OSError) as exc:
                     print(f"Stock profile save error: {type(exc).__name__}")
                     st.error("Could not save your watchlist. Please retry.")
                 else:
+                    st.success(
+                        f"{ticker} {'hataya' if _wl_in_target else 'add kiya'} — {wl_target_name}"
+                    )
                     st.rerun()
 
         if selected_data:
@@ -2707,68 +2798,147 @@ elif selected_section == "Long-Term Value":
         st.info("Abhi koi stock teeno fundamental filters + discount/oversold zone dono pass nahi kar raha. Market correction me ye list bhar sakti hai — thodi der baad Rescan karo.")
 
 elif selected_section == "My watchlist":
-    st.subheader("My watchlist")
-    st.caption("Save stocks to follow them. Watchlist and portfolio are saved to your account.")
-    if not st.session_state.personal_watchlist:
-        st.info("Add stocks from the Portfolio page to keep them handy here.")
-    else:
-        watchlist_rows = []
+    st.subheader("📋 My Watchlists (6)")
+    st.caption(
+        "6 alag watchlists side-by-side — har list ka apna naam, apne stocks. "
+        "Har tab mein stock Add / Delete / Open karo. Data account mein save hota hai. "
+        "Opportunities, Long-Term aur News scan sabhi 6 lists ke stocks mila kar karte hain."
+    )
+    def _wl_save():
+        _sync_personal_watchlist()
         try:
-            watchlist_quotes = get_live_quotes(tuple(
-                stock["symbol"] for stock in st.session_state.personal_watchlist
-            ))
+            persist_stock_profile()
+        except (sqlite3.Error, OSError, RuntimeError) as exc:
+            print(f"Stock profile save error: {type(exc).__name__}")
+            st.error("Could not save your watchlist. Please retry.")
+            return False
+        return True
+
+    _wl_names = list(st.session_state.watchlist_names) or list(WATCHLIST_DEFAULT_NAMES)
+    while len(_wl_names) < WATCHLIST_COUNT:
+        _wl_names.append(WATCHLIST_DEFAULT_NAMES[len(_wl_names)])
+    _wl_names = _wl_names[:WATCHLIST_COUNT]
+    st.session_state.watchlist_names = _wl_names
+    for _n in _wl_names:
+        st.session_state.watchlists.setdefault(_n, [])
+
+    _all_symbols = tuple(dict.fromkeys(
+        s.get("symbol")
+        for _n in _wl_names
+        for s in st.session_state.watchlists.get(_n, [])
+        if s.get("symbol")
+    ))
+    _quotes_all = {}
+    if _all_symbols:
+        try:
+            _quotes_all = get_live_quotes(_all_symbols)
         except Exception as exc:
-            watchlist_quotes = {}
             st.warning(f"Watchlist quotes are unavailable ({type(exc).__name__}).")
-        if not watchlist_quotes:
-            st.warning("No current watchlist quotes are available.")
-        elif len(watchlist_quotes) < len(st.session_state.personal_watchlist):
-            st.warning("Some watchlist quotes are unavailable; those rows show N/A.")
-        for stock in st.session_state.personal_watchlist:
-            quote = watchlist_quotes.get(stock["symbol"], {})
-            watchlist_rows.append({
-                "Company": stock["name"],
-                "Symbol": stock["symbol"],
-                "Exchange": stock["exch"],
-                "Price (₹)": quote.get("price", np.nan),
-                "Change (%)": quote.get("change_pct", np.nan),
-                "Quote time (IST)": format_india_time(quote.get("timestamp")),
-            })
-        st.dataframe(
-            pd.DataFrame(watchlist_rows).style.format({
-                "Price (₹)": "₹{:,.2f}",
-                "Change (%)": "{:+.2f}%",
-            }, na_rep="N/A"),
-            width="stretch",
-            hide_index=True,
-            alt="Your saved stock watchlist with recent quotes",
-        )
-        watchlist_labels = {
-            f"{stock['name']} ({stock['symbol']})": stock
-            for stock in st.session_state.personal_watchlist
-        }
-        selected_watchlist_label = st.selectbox(
-            "Choose a saved stock to open",
-            list(watchlist_labels),
-            key="watchlist_stock_selection",
-        )
-        if st.button("Open this stock", key="open_watchlist_stock"):
-            st.session_state.selected_stock = watchlist_labels[selected_watchlist_label]
-            st.session_state.stock_search_results = []
-            st.rerun()
-        if st.button("Remove selected stock", key="remove_watchlist_stock"):
-            to_remove = watchlist_labels[selected_watchlist_label]["symbol"]
-            st.session_state.personal_watchlist = [
-                stock for stock in st.session_state.personal_watchlist
-                if stock["symbol"] != to_remove
-            ]
-            try:
-                persist_stock_profile()
-            except (sqlite3.Error, OSError) as exc:
-                print(f"Stock profile save error: {type(exc).__name__}")
-                st.error("Could not save your updated watchlist. Please retry.")
+    _tab_labels = [
+        f"{_n} ({len(st.session_state.watchlists.get(_n, []))})" for _n in _wl_names
+    ]
+    _tabs = st.tabs(_tab_labels)
+    for _idx, (_wname, _tab) in enumerate(zip(_wl_names, _tabs)):
+        with _tab:
+            _items = st.session_state.watchlists.get(_wname, [])
+            # --- Add stock (search karke, yahi tab se) ---
+            st.markdown(f"##### ➕ {_wname} mein stock add karo")
+            _q_col, _add_col = st.columns([3, 1], gap="small", vertical_alignment="bottom")
+            with _q_col:
+                _query = st.text_input(
+                    "Company naam ya ticker search karo (min 3 akshar)",
+                    key=f"wl_search_{_idx}",
+                    placeholder="jaise: Reliance, HDFC, TCS...",
+                )
+            _found = []
+            if _query and len(_query.strip()) >= 3:
+                try:
+                    _found = search_live(_query.strip())[:12]
+                except Exception as exc:
+                    st.warning(f"Search unavailable ({type(exc).__name__}).")
+            _chosen = None
+            if _found:
+                _labels = {f"{f['name']} ({f['symbol']})": f for f in _found}
+                with _add_col:
+                    _pick = st.selectbox("Result", list(_labels), key=f"wl_pick_{_idx}")
+                _chosen = _labels.get(_pick)
+            with _add_col:
+                if st.button("➕ Add", key=f"wl_add_btn_{_idx}", disabled=_chosen is None, width="stretch"):
+                    if all(i.get("symbol") != _chosen["symbol"] for i in _items):
+                        _items.append(dict(_chosen))
+                        if _wl_save():
+                            st.success(f"{_chosen['symbol']} → {_wname}")
+                            st.rerun()
+                    else:
+                        st.info(f"{_chosen['symbol']} pehle se {_wname} mein hai.")
+            if _query and len(_query.strip()) >= 3 and not _found:
+                st.caption("Koi NSE/BSE stock nahi mila — naam sahi likho.")
+            st.divider()
+            # --- Stocks list with per-row Delete/Open ---
+            if not _items:
+                st.info(f"{_wname} khaali hai — upar search karke pehla stock add karo.")
             else:
-                st.rerun()
+                st.markdown(f"##### 📌 Stocks in {_wname} ({len(_items)})")
+                for _pos, _stock in enumerate(list(_items)):
+                    _sym = _stock.get("symbol", "")
+                    _quote = _quotes_all.get(_sym, {}) if _quotes_all else {}
+                    _price = _quote.get("price")
+                    _chg = _quote.get("change_pct")
+                    _c1, _c2, _c3, _c4, _c5 = st.columns([3.2, 1.3, 1.2, 1, 1], gap="small", vertical_alignment="center")
+                    with _c1:
+                        st.markdown(
+                            f"**{_html.escape(str(_stock.get('name') or _sym))}** "
+                            f"<span style='color:#64748b'>· {_html.escape(str(_sym))} · {_html.escape(str(_stock.get('exch') or ''))}</span>",
+                            unsafe_allow_html=True,
+                        )
+                    with _c2:
+                        st.metric("Price", f"₹{_price:,.2f}" if _price is not None else "N/A")
+                    with _c3:
+                        st.metric("Today", f"{_chg:+.2f}%" if _chg is not None else "N/A")
+                    with _c4:
+                        if st.button("🔍 Open", key=f"wl_open_{_idx}_{_pos}_{_sym}", width="stretch"):
+                            st.session_state.selected_stock = dict(_stock)
+                            st.session_state.stock_search_results = []
+                            st.rerun()
+                    with _c5:
+                        if st.button("🗑 Delete", key=f"wl_del_{_idx}_{_pos}_{_sym}", width="stretch"):
+                            _items[:] = [i for i in _items if i.get("symbol") != _sym]
+                            if _wl_save():
+                                st.success(f"{_sym} {_wname} se hataya gaya.")
+                                st.rerun()
+            # --- Manage this list: rename / clear ---
+            with st.expander(f"⚙️ Manage {_wname} (rename / clear)"):
+                _mc1, _mc2 = st.columns([3, 1], gap="small", vertical_alignment="bottom")
+                with _mc1:
+                    _new_name = st.text_input(
+                        "Watchlist ka naya naam", value=_wname, key=f"wl_rename_{_idx}",
+                    )
+                with _mc2:
+                    if st.button("Rename", key=f"wl_rename_btn_{_idx}", width="stretch"):
+                        _nn = (_new_name or "").strip()
+                        if _nn and _nn != _wname and _nn not in _wl_names:
+                            st.session_state.watchlists[_nn] = st.session_state.watchlists.pop(_wname, [])
+                            _wl_names[_idx] = _nn
+                            st.session_state.watchlist_names = _wl_names
+                            if _wl_save():
+                                st.success(f"Naam badla: {_nn}")
+                                st.rerun()
+                        elif _nn in _wl_names and _nn != _wname:
+                            st.error("Ye naam pehle se use ho raha hai — doosra naam rakho.")
+                        else:
+                            st.info("Naam khaali ya wahi purana hai.")
+                if _items and st.button(
+                    f"🗑 Poori {_wname} clear karo ({len(_items)} stocks)",
+                    key=f"wl_clear_{_idx}",
+                ):
+                    _items.clear()
+                    if _wl_save():
+                        st.success(f"{_wname} clear ho gayi.")
+                        st.rerun()
+    st.caption(
+        f"Total unique watchlist stocks: {len(_all_symbols)} · "
+        "Portfolio page se bhi kisi bhi stock ko sahi watchlist mein add kar sakte ho."
+    )
 
 elif selected_section == "Market leaders":
     st.subheader("Market leaders")
