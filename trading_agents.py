@@ -1165,6 +1165,29 @@ def analyze_momentum_volume_bars(
     }
 
 
+def clean_ticker_symbol(raw: str) -> str:
+    """Chartink/Screener/paste ticker ko Yahoo symbol me saaf karo.
+    e.g. 'MPHASIS-BL.NS' -> 'MPHASIS.NS', 'reliance' -> 'RELIANCE.NS',
+    'TCS.NS' -> 'TCS.NS'. Dead/empty -> ''."""
+    import re as _re
+    s = str(raw or "").strip().upper()
+    if not s:
+        return ""
+    s = s.split()[0].strip(",;\"' ")
+    if not s:
+        return ""
+    if s.endswith((".NS", ".BO")):
+        core = s[:-3]
+    else:
+        core = s
+    # Chartink suffixes: -BL, -BE, -BZ, -EQ, -SM etc -> base symbol
+    core = _re.sub(r"-(BL|BE|BZ|EQ|SM|ST)$", "", core)
+    core = _re.sub(r"[^A-Z0-9&.\-]", "", core).strip(".-")
+    if not core:
+        return ""
+    return core + ".NS"
+
+
 def scan_momentum_and_volume(
     tickers: list[str],
     *,
@@ -1227,7 +1250,11 @@ def evaluate_risk_execution_candidates(
     max_candidates: int = 3,
 ) -> list[dict[str, Any]]:
     """Agent 3 pipeline: combine News + Momentum hits with Risk Manager & Order Planner."""
-    actionable = [row for row in momentum_rows if row.get("Qualifies")] or momentum_rows[:max_candidates]
+    # Local math pre-filter (Gemini quota protection): sirf Qualifies
+    # (Vol>=1.3x + Price>VWAP + Day>=0.5%) wale hi aage jate hain.
+    # Kuch qualify na kare to Top 5 momentum rows fallback ke roop me.
+    _qualified = [row for row in momentum_rows if row.get("Qualifies")]
+    actionable = _qualified[:8] if _qualified else momentum_rows[:5]
     bundles: list[dict[str, Any]] = []
 
     for row in actionable[:max_candidates]:

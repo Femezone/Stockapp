@@ -1138,6 +1138,7 @@ def render_ai_trading_desk(
 
     universe_options = list(dict.fromkeys(
         ([selected["symbol"]] if selected else [])
+        + list(st.session_state.get("dynamic_discovery") or [])
         + [item["symbol"] for item in st.session_state.get("personal_watchlist", []) if item.get("symbol")]
         + [item["ticker"] for item in st.session_state.get("custom_holdings", []) if item.get("ticker")]
         + list(DEFAULT_SCAN_UNIVERSE)
@@ -1152,20 +1153,20 @@ def render_ai_trading_desk(
             key="ai_desk_universe",
         )
         r1_c1, r1_c2, r1_c3, r1_c4 = st.columns(4)
-        interval = r1_c1.selectbox("Scanner candle", ["5m", "15m", "1d"], index=0, key="ai_desk_interval")
-        min_vol_ratio = r1_c2.number_input("Min volume spike (x)", min_value=0.5, max_value=10.0, value=1.2, step=0.1, key="ai_desk_min_vol")
-        min_move_pct = r1_c3.number_input("Min day move (%)", min_value=0.0, max_value=15.0, value=0.4, step=0.1, key="ai_desk_min_move")
-        product = r1_c4.selectbox("Kite product", ["MIS", "CNC"], index=0, key="ai_desk_product")
+        interval = r1_c1.selectbox("Scanner candle", ["5m", "15m", "1d"], index=1, key="ai_desk_interval")
+        min_vol_ratio = r1_c2.number_input("Min volume spike (x)", min_value=0.5, max_value=10.0, value=1.3, step=0.1, key="ai_desk_min_vol")
+        min_move_pct = r1_c3.number_input("Min day move (%)", min_value=0.0, max_value=15.0, value=0.5, step=0.1, key="ai_desk_min_move")
+        product = r1_c4.selectbox("Kite product", ["MIS", "CNC"], index=1, key="ai_desk_product")
 
         default_capital = _available_equity_cash(st.session_state.get("kite_margins"))
         if default_capital is None or default_capital < 1000:
-            default_capital = 100000.0
+            default_capital = 1000000.0
 
         r2_c1, r2_c2, r2_c3, r2_c4 = st.columns(4)
         capital = r2_c1.number_input("Trading capital (₹)", min_value=500.0, max_value=100000000.0, value=float(round(default_capital, 2)), step=5000.0, key="ai_desk_capital")
         max_risk_pct = r2_c2.number_input("Max risk/trade (%)", min_value=0.25, max_value=10.0, value=1.5, step=0.25, key="ai_desk_risk_pct")
-        max_alloc_pct = r2_c3.number_input("Max stock alloc (%)", min_value=5.0, max_value=100.0, value=25.0, step=5.0, key="ai_desk_alloc_pct")
-        timeframe = r2_c4.selectbox("Horizon", ["Intraday", "Swing (2-10 days)"], index=0, key="ai_desk_timeframe")
+        max_alloc_pct = r2_c3.number_input("Max stock alloc (%)", min_value=5.0, max_value=100.0, value=20.0, step=5.0, key="ai_desk_alloc_pct")
+        timeframe = r2_c4.selectbox("Horizon", ["Intraday", "Swing (2-10 days)"], index=1, key="ai_desk_timeframe")
 
         r3_c1, r3_c2 = st.columns([3, 1.3], vertical_alignment="bottom")
         user_notes = r3_c1.text_input(
@@ -1338,6 +1339,25 @@ def render_ai_trading_desk(
             risk_res = bundle["risk"]
             plan_res = bundle["strategist"]
             mom_info = bundle.get("momentum") or {}
+
+            # --- Manual Execution Card (BUY: copy-ready Zerodha text) ---
+            if str(plan_res.get("action", "")).upper() == "BUY":
+                _entry = float(plan_res.get("entry_price") or bundle.get("live") or 0)
+                _sl = float(plan_res.get("stop_loss") or 0)
+                _per_risk = max(0.01, _entry - _sl) if _sl else 1.0
+                _t1 = _entry + _per_risk * 1.5 if _sl and _entry > _sl else float(plan_res.get("target_price") or 0)
+                _t2 = float(plan_res.get("target_price") or 0)
+                _rr2 = ((_t2 - _entry) / _per_risk) if _t2 else 0.0
+                _card = (
+                    f"BUY {bundle['ticker']} | CNC Swing\n"
+                    f"Entry Zone: ₹{_entry:,.2f} | Qty: {risk_res.get('recommended_qty', '—')}\n"
+                    f"Stop-Loss: ₹{_sl:,.2f}\n"
+                    f"Target 1 (Intraday): ₹{_t1:,.2f} | Target 2 (Swing): ₹{_t2:,.2f}\n"
+                    f"Risk:Reward: 1:{_rr2:.2f}"
+                )
+                st.markdown("##### 📋 Manual Trade Card (Zerodha me copy karke lagao)")
+                st.code(_card, language="text")
+                st.caption("Zerodha API connected nahi hai — ye card copy karke Kite app me manual order lagao.")
 
             signal_col, ticket_col = st.columns([1.35, 1.0], gap="medium")
             with signal_col:

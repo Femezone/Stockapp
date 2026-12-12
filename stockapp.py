@@ -283,6 +283,11 @@ def render_market_snapshot_strip():
         ("NIFTY 50", "^NSEI"),
         ("SENSEX", "^BSESN"),
         ("NIFTY BANK", "^NSEBANK"),
+        ("IT", "^CNXIT"),
+        ("AUTO", "^CNXAUTO"),
+        ("PHARMA", "^CNXPHARMA"),
+        ("METAL", "^CNXMETAL"),
+        ("ENERGY", "^CNXENERGY"),
     ]
     # Fetch first so the market-health pill can reflect the worst move.
     # The 3 indices are fetched in parallel: serially this took ~10-15s on a
@@ -298,7 +303,7 @@ def render_market_snapshot_strip():
 
     snaps = {}
     snap_errors = {}
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         for label, snapshot, error_name in pool.map(_fetch, indices):
             snaps[label] = snapshot
             if error_name:
@@ -2916,6 +2921,58 @@ elif selected_section == "Long-Term Value":
 
 elif selected_section == "My watchlist":
     st.subheader("👀 My Watchlists")
+    # --- Dynamic Discovery (Trending) bucket: 15 slots + Chartink import ---
+    with st.expander("🚀 Dynamic Discovery (Trending) — Chartink CSV / paste import"):
+        st.caption(
+            "Chartink/Screener CSV upload karo ya tickers paste karo (comma/newline se alag). "
+            "Symbols auto-clean honge (MPHASIS-BL.NS → MPHASIS.NS) aur .NS jud jayega. "
+            "Phir ye stocks scanner universe me mil jayenge — Yahoo quota safe."
+        )
+        _imp_file = st.file_uploader("Chartink CSV upload karo", type=["csv", "txt"], key="wl_import_file")
+        _imp_text = st.text_area("...ya tickers paste karo", key="wl_import_text", placeholder="RELIANCE, TCS, INFY...", height=80)
+        if st.button("Import to Dynamic Discovery", key="wl_import_btn"):
+            try:
+                from trading_agents import clean_ticker_symbol as _cts
+            except Exception:
+                _cts = lambda x: (str(x or "").strip().upper() + ".NS").replace(".NS.NS", ".NS") if x else ""
+            _raw = ""
+            if _imp_text:
+                _raw += _imp_text + "\n"
+            if _imp_file is not None:
+                try:
+                    _raw += _imp_file.getvalue().decode("utf-8", errors="ignore")
+                except Exception:
+                    pass
+            _cleaned = []
+            for _tok in _raw.replace(",", "\n").split():
+                _c = _cts(_tok)
+                if _c and _c not in _cleaned:
+                    _cleaned.append(_c)
+            if _cleaned:
+                _disc = st.session_state.get("dynamic_discovery") or []
+                for _c in _cleaned:
+                    if _c not in _disc:
+                        _disc.append(_c)
+                st.session_state["dynamic_discovery"] = _disc[:15]
+                st.success(f"{len(_cleaned)} tickers import hue (slot 15 max).")
+                st.rerun(scope="app")
+            else:
+                st.warning("Koi valid ticker nahi mila — naam sahi likho.")
+        _disc_now = st.session_state.get("dynamic_discovery") or []
+        if _disc_now:
+            st.caption("Discovery slots: " + ", ".join(_disc_now))
+            _dc1, _dc2 = st.columns(2)
+            with _dc1:
+                if st.button("Clear Discovery", key="wl_disc_clear"):
+                    st.session_state["dynamic_discovery"] = []
+                    st.rerun(scope="app")
+            with _dc2:
+                if st.button("Scan Discovery in AI Desk", key="wl_disc_scan"):
+                    st.session_state["ai_desk_universe"] = list(dict.fromkeys(list(_disc_now) + list(st.session_state.get("ai_desk_universe") or [])))
+                    st.session_state.stock_dashboard_nav = SECTION_LABELS["AI Trading Desk"]
+                    st.rerun(scope="app")
+        else:
+            st.caption("Discovery abhi khaali hai — pehla import karo upar se.")
     def _wl_save():
         _sync_personal_watchlist()
         try:
