@@ -1688,6 +1688,20 @@ selected_section = next(
     name for name, label in SECTION_LABELS.items() if label == selected_label
 )
 
+# --- Tab change par purani memory saaf karo ---
+# Bina iske selected_stock (ASHOKLEY/BAJAJFINSV jaisa purana card) har tab par
+# dikhta rehta hai jab tak page refresh (F5) na karo. Pending "Open" wala
+# case alag hai — wahan jaanbujh kar stock set hota hai, usko mat chhedo.
+if not _pending_nav:
+    _prev_section = st.session_state.get("_prev_section")
+    if _prev_section is not None and _prev_section != selected_section:
+        st.session_state["selected_stock"] = None
+        st.session_state["stock_search_results"] = []
+        st.session_state["stock_search_error"] = ""
+        if selected_section != "Company analysis":
+            st.session_state.pop("analysis_ticker", None)
+st.session_state["_prev_section"] = selected_section
+
 # Account block at the bottom of the sidebar: just the email + Log out.
 with st.sidebar:
     st.markdown("---")
@@ -2712,8 +2726,7 @@ elif selected_section == "Opportunities":
         if st.button("Open in Company analysis", key="opp_open"):
             ticker_pick = pick_labels[picked]
             name_pick = next((r["Company"] for r in long_rows if r["Ticker"] == ticker_pick), ticker_pick)
-            st.session_state.selected_stock = {"symbol": ticker_pick, "name": name_pick, "exch": "NSE" if ticker_pick.endswith(".NS") else "BSE"}
-            st.session_state.stock_dashboard_nav = SECTION_LABELS["Company analysis"]
+            _wl_open_stock({"symbol": ticker_pick, "name": name_pick, "exch": "NSE" if ticker_pick.endswith(".NS") else "BSE"})
             st.rerun(scope="app")
     else:
         st.info("Long-term scan me koi data nahi mila. Thodi der baad Rescan karo.")
@@ -2833,8 +2846,7 @@ elif selected_section == "Long-Term Value":
         if st.button("Open in Company analysis", key="lt_open"):
             lt_ticker_pick = lt_pick_labels[lt_picked]
             lt_name_pick = next((r["Company"] for r in lt_rows if r["Ticker"] == lt_ticker_pick), lt_ticker_pick)
-            st.session_state.selected_stock = {"symbol": lt_ticker_pick, "name": lt_name_pick, "exch": "NSE" if lt_ticker_pick.endswith(".NS") else "BSE"}
-            st.session_state.stock_dashboard_nav = SECTION_LABELS["Company analysis"]
+            _wl_open_stock({"symbol": lt_ticker_pick, "name": lt_name_pick, "exch": "NSE" if lt_ticker_pick.endswith(".NS") else "BSE"})
             st.rerun(scope="app")
     else:
         st.info("Abhi koi stock teeno fundamental filters + discount/oversold zone dono pass nahi kar raha. Market correction me ye list bhar sakti hai — thodi der baad Rescan karo.")
