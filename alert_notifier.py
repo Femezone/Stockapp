@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
+import threading
 import tomllib
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
 import requests
@@ -460,8 +464,18 @@ NEWS_TOPICS: dict[str, dict[str, Any]] = {
         "impact_neg": "Policy tightening/tax badhe: affected sectors par pressure, broad market weak ho sakta hai",
         "action": "Policy jis sector ko fayda/nuksan deta hai, usi sector ke stocks pehle check karo. Khabar ke baad sector chart dekho, phir entry/exit.",
     },
+    # Block Deal / Stake Sale is a SEPARATE topic from Company Orders &
+    # Deals: a PE/promoter stake sale changes shareholding, it is NOT an
+    # order win, and it must never be labelled "Deal cancel/failed
+    # acquisition" (that label caused false crash fear on stake-sale news).
+    "Block Deal / Stake Sale": {
+        "keywords": ["block deal", "bulk deal", "stake sale", "stake sold", "sells stake", "sold stake", "offload stake", "divests stake", "promoter sells", "pe investor sells", "private equity sells"],
+        "impact_pos": "Block deal me bada buyer: stock me interest/support mil sakta hai — buyer identity aur deal price check karo",
+        "impact_neg": "PE/promoter stake sale: short-term supply/overhang pressure, stock me dabav possible — buyer aur % stake check karo",
+        "action": "Block deal/stake sale hai to pehle buyer, % stake aur deal price verify karo; bina confirmation fresh entry avoid karein.",
+    },
     "Company Orders & Deals": {
-        "keywords": ["wins order", "won order", "order worth", "bagged order", "contract worth", "crore deal", "acquisition", "merger", "stake sale", "bulk deal", "block deal"],
+        "keywords": ["wins order", "won order", "order worth", "bagged order", "contract worth", "crore deal", "acquisition", "merger", "deal cancelled", "deal canceled", "acquisition called off", "merger called off"],
         "impact_pos": "Bada order/deal: usi stock me gap-up/rally, sector peers me bhi interest",
         "impact_neg": "Deal cancel/failed acquisition: stock me sharp fall possible",
         "action": "Order news par stock gap-up khule to chase mat karo — VWAP/support par dip-buy socho. Tumhari holding hai to puraani entry par profit-lock socho.",
@@ -483,6 +497,271 @@ _STRONG_NEG = {"crash", "plunge", "fall", "falls", "drop", "drops", "slump", "pa
 _STRONG_POS = {"surge", "rally", "rallies", "gain", "gains", "jump", "jumps", "record", "beat", "beats", "growth", "win", "wins", "signed", "deal", "approval", "cut", "eases", "ceasefire"}
 
 
+# ---------- Strict anti-fake / anti-stale news gate (NewsNow) ----------
+# An item may alert ONLY if ALL pass: (1) real published_at parsed from the
+# source -> IST, <=2h old AND same IST day (unparseable => DROP, never use
+# the system clock); (2) unseen in the persistent store; (3) weekend /
+# outside 08:30-15:30 IST: only official NSE/BSE filings published that
+# exact day; (4) no rumor/speculation markers unless official NSE/BSE.
+MAX_NEWS_AGE = timedelta(hours=2)
+OFFICIAL_DOMAINS = ("nseindia.com", "bseindia.com")
+OFFICIAL_PUBLISHERS = ("nse", "bse", "nse india", "bse india", "bombay stock exchange", "national stock exchange")
+RUMOR_MARKERS = (
+    "may offload", "sources say", "source says", "sources said", "buzz",
+    "likely to", "considering", "rumor", "rumour", "speculation",
+    "speculated", "report says", "reports say", "could offload",
+    "may sell stake", "planning to sell", "eyeing stake sale",
+)
+INTRADAY_PRICE_MARKERS = (
+    "share price falls", "share price fall", "shares fall", "shares fell",
+    "share price jumps", "shares jump", "shares jumped", "stock falls",
+    "stock jumps", "stock plunges", "stock surges", "stock rallies",
+    "shares plunge", "shares surge", "shares rally", "falls %", "jumps %",
+    "gains %", "loses %", "ends lower", "ends higher", "trades lower",
+    "trades higher", "slumps", "tumbles",
+)
+NEGATIVE_ACTION_HINT = (
+    "Negative trigger — key support breakdown aur volume check karein, "
+    "bina confirmation fresh entry avoid karein."
+)
+POSITIVE_ACTION_NOTE = (
+    "Gap-up khule to chase mat karo — VWAP/support par pullback-dip par entry socho."
+)
+SEEN_NEWS_PATH = Path(__file__).resolve().parent / "seen_news.json"
+SEEN_NEWS_MAX_AGE_DAYS = 7
+SEEN_NEWS_MAX_ENTRIES = 5000
+_FUZZY_JACCARD_THRESHOLD = 0.85
+
+
+def _sentiment_aligned_action(rule_action: str, sentiment: str) -> str:
+    """Action hint strictly follows sentiment (never gap-up/dip-buy on Negative)."""
+    if sentiment == "Negative":
+        return NEGATIVE_ACTION_HINT
+    if sentiment == "Positive":
+        return rule_action if rule_action else POSITIVE_ACTION_NOTE
+    return "Impact clear nahi — headline verify karke chart aur support/volume dekho, phir decide karo."
+
+
+def is_official_source(publisher: str = "", link: str = "") -> bool:
+    """True only for a verified official NSE/BSE announcement source."""
+    pub = (publisher or "").lower()
+    if any(p in pub for p in OFFICIAL_PUBLISHERS):
+        return True
+    url = (link or "").lower()
+    return any(d in url for d in OFFICIAL_DOMAINS)
+
+
+def is_rumor_headline(title: str, publisher: str = "", link: str = "") -> bool:
+    """Unconfirmed speculation — exempt only for official NSE/BSE sources."""
+    if is_official_source(publisher, link):
+        return False
+    text = (title or "").lower()
+    return any(m in text for m in RUMOR_MARKERS)
+
+
+def is_intraday_price_headline(title: str) -> bool:
+    text = (title or "").lower()
+    return any(m in text for m in INTRADAY_PRICE_MARKERS)
+
+
+def parse_published_at(raw: Any) -> datetime | None:
+    """Parse a real publish timestamp (source) into aware IST; None if unreliable.
+
+    Accepts RFC-822 RSS pubDate, ISO-8601, epoch s/ms (incl. numeric str,
+    yfinance providerPublishTime), datetimes. Naive values are IST wall-clock.
+    """
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, datetime):
+        return (raw if raw.tzinfo else raw.replace(tzinfo=IST)).astimezone(IST)
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        try:
+            ts = float(raw)
+            if ts > 1e11:
+                ts /= 1000.0
+            return datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(IST)
+        except (OverflowError, OSError, ValueError):
+            return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    if re.fullmatch(r"\d{10,13}(\.\d+)?", text):
+        return parse_published_at(float(text))
+    iso = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        dt = datetime.fromisoformat(iso)
+        return (dt if dt.tzinfo else dt.replace(tzinfo=IST)).astimezone(IST)
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if dt is None:
+        return None
+    return (dt if dt.tzinfo else dt.replace(tzinfo=IST)).astimezone(IST)
+
+
+def format_published_ist(published_at: datetime | None) -> str:
+    return "unknown" if published_at is None else published_at.astimezone(IST).strftime("%d %b %Y, %I:%M %p IST")
+
+
+def news_freshness_label(published_at: datetime, current: datetime | None = None) -> str:
+    now = current.astimezone(IST) if current else now_ist()
+    mins = int((now - published_at.astimezone(IST)).total_seconds() // 60)
+    if mins < 1:
+        return "<1 min old"
+    if mins < 60:
+        return f"{mins} min old"
+    return f"{mins // 60}h {mins % 60:02d}m old"
+
+
+def evaluate_news_freshness(published_at: datetime | None, *, current: datetime | None = None,
+                            is_official: bool = False) -> tuple[bool, str]:
+    """Strict freshness. Official filings: same-IST-day only (no 2h cap)."""
+    if published_at is None:
+        return False, "unparseable publish date — dropped (no guessing)"
+    now = current.astimezone(IST) if current else now_ist()
+    pub = published_at.astimezone(IST)
+    if pub > now + timedelta(minutes=5):
+        return False, f"future-dated ({format_published_ist(pub)}) — dropped"
+    if pub.date() != now.date():
+        return False, f"published {format_published_ist(pub)} — previous/other day dropped"
+    if not is_official and (now - pub) > MAX_NEWS_AGE:
+        return False, f"older than 2h ({news_freshness_label(pub, now)}) — dropped"
+    return True, "fresh"
+
+
+def evaluate_session_guardrail(title: str, published_at: datetime | None, *, current: datetime | None = None,
+                               is_official: bool = False) -> tuple[bool, str]:
+    """Weekend/outside 08:30-15:30 IST: only official filings published today pass."""
+    now = current.astimezone(IST) if current else now_ist()
+    session = market_session_status(now)
+    if session["in_news_window"]:
+        return True, "in news window"
+    if is_official and published_at is not None and published_at.date() == now.date():
+        return True, "official filing published today — allowed outside hours"
+    if is_intraday_price_headline(title):
+        return False, f"{session['phase']} — intraday price-movement headline blocked"
+    return False, f"{session['phase']} — non-official headline blocked outside market hours"
+
+
+def _normalize_title(title: str) -> str:
+    text = re.sub(r"[^a-z0-9 ]+", " ", (title or "").lower())
+    return " ".join(text.split()).strip()
+
+
+def _title_hash(normalized_title: str) -> str:
+    return hashlib.sha256(normalized_title.encode("utf-8")).hexdigest()[:16]
+
+
+def _title_shingles(normalized_title: str, n: int = 3) -> set[str]:
+    words = normalized_title.split()
+    if len(words) < n:
+        return {" ".join(words)} if words else set()
+    return {" ".join(words[i:i + n]) for i in range(len(words) - n + 1)}
+
+
+def _jaccard(a: set[str], b: set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
+class SeenNewsStore:
+    """Persistent seen-news store (seen_news.json beside this file).
+
+    Keyed by URL hash + normalized-title hash, with fuzzy word-shingle
+    Jaccard >= 0.85 title matching, so re-worded republications of the same
+    story never alert twice — across restarts and across UI/autopilot.
+    Entries older than SEEN_NEWS_MAX_AGE_DAYS are pruned on access.
+    """
+
+    def __init__(self, path: Path | str | None = None):
+        self.path = Path(path) if path else SEEN_NEWS_PATH
+        self._lock = threading.Lock()
+        self._entries: list[dict[str, Any]] = []
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                data = data.get("entries", [])
+            self._entries = [e for e in data if isinstance(e, dict)] if isinstance(data, list) else []
+        except (OSError, ValueError):
+            self._entries = []
+
+    def _prune(self, now: datetime | None = None) -> None:
+        cutoff = (now or now_ist()) - timedelta(days=SEEN_NEWS_MAX_AGE_DAYS)
+        kept = []
+        for e in self._entries:
+            seen_dt = parse_published_at(e.get("seen_at_iso"))
+            if seen_dt is None or seen_dt >= cutoff:
+                kept.append(e)
+        self._entries = kept[-SEEN_NEWS_MAX_ENTRIES:]
+
+    def _save(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps({"entries": self._entries}, indent=1), encoding="utf-8")
+            tmp.replace(self.path)
+        except OSError:
+            pass  # best-effort: in-memory dedupe still applies this run
+
+    def contains(self, title: str = "", link: str = "") -> bool:
+        """Reload-then-check so UI + autopilot processes don't double-alert."""
+        with self._lock:
+            self._load()
+            self._prune()
+            norm = _normalize_title(title)
+            url_hash = hashlib.sha256((link or "").strip().encode("utf-8")).hexdigest()[:16] if (link or "").strip() else ""
+            thash = _title_hash(norm) if norm else ""
+            shingles = _title_shingles(norm)
+            for e in self._entries:
+                if url_hash and e.get("url_hash") == url_hash:
+                    return True
+                if thash and e.get("title_hash") == thash:
+                    return True
+                if shingles and _jaccard(shingles, _title_shingles(str(e.get("title_norm", "")))) >= _FUZZY_JACCARD_THRESHOLD:
+                    return True
+            return False
+
+    def mark_seen(self, title: str = "", link: str = "", publisher: str = "",
+                  published_at: datetime | None = None) -> None:
+        with self._lock:
+            self._load()  # never clobber another process's entries
+            self._prune()
+            norm = _normalize_title(title)
+            url = (link or "").strip()
+            self._entries.append({
+                "url_hash": hashlib.sha256(url.encode("utf-8")).hexdigest()[:16] if url else "",
+                "title_hash": _title_hash(norm) if norm else "",
+                "title_norm": norm,
+                "title": (title or "")[:300],
+                "publisher": publisher or "",
+                "published_at_iso": published_at.astimezone(IST).isoformat() if published_at else "",
+                "seen_at_iso": now_ist().isoformat(),
+            })
+            self._entries = self._entries[-SEEN_NEWS_MAX_ENTRIES:]
+            self._save()
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+
+_default_seen_store: SeenNewsStore | None = None
+
+
+def get_seen_news_store() -> SeenNewsStore:
+    global _default_seen_store
+    if _default_seen_store is None:
+        _default_seen_store = SeenNewsStore()
+    return _default_seen_store
+
+
 def classify_market_news(title: str) -> dict[str, Any] | None:
     """Classify a headline into topic + sentiment + impact + action (None = noise)."""
     text = (title or "").lower()
@@ -491,7 +770,9 @@ def classify_market_news(title: str) -> dict[str, Any] | None:
     # India-specific topics must win over generic "rate hike" matches: a
     # headline like "Sensex crash amid RBI rate hike" is an RBI/India story,
     # not a Fed story (Fed keywords below are checked first in dict order).
-    priority_topics = ("RBI / India Policy", "Govt Policy", "Threats & Probes")
+    # Block Deal / Stake Sale wins over orders/deals (a stake sale is not an
+    # order win) and over generic centre-bank keywords.
+    priority_topics = ("Block Deal / Stake Sale", "RBI / India Policy", "Govt Policy", "Threats & Probes")
     matched_topic, matched_kw = None, ""
     for topic in priority_topics:
         for kw in NEWS_TOPICS[topic]["keywords"]:
@@ -541,8 +822,74 @@ def classify_market_news(title: str) -> dict[str, Any] | None:
         sentiment, impact = "Neutral", "Impact clear nahi — headline verify karke chart dekho."
     return {
         "topic": matched_topic, "keyword": matched_kw, "sentiment": sentiment,
-        "impact": impact, "action": rule["action"], "strength": abs(pos_hits - neg_hits),
+        "impact": impact,
+        "action": _sentiment_aligned_action(rule.get("action", ""), sentiment),
+        "strength": abs(pos_hits - neg_hits),
     }
+
+
+def filter_alertable_news(
+    items: Iterable[dict[str, Any]],
+    *,
+    current: datetime | None = None,
+    seen_store: SeenNewsStore | None = None,
+    classify: bool = True,
+) -> list[dict[str, Any]]:
+    """THE strict gate every NewsNow/pre-market alert path must pass.
+
+    Items: {Title, Publisher, Published|published_at, Link} (extras kept).
+    Output: only fresh, non-rumor, session-allowed, unseen items enriched
+    with topic/sentiment/impact/action, published_at (IST), published_label,
+    age_label — sorted newest-first. Does NOT mark seen; callers mark_seen()
+    only after successful dispatch so a failed send can retry.
+    """
+    now = current.astimezone(IST) if current else now_ist()
+    store = seen_store if seen_store is not None else get_seen_news_store()
+    out: list[dict[str, Any]] = []
+    batch_norms: list[str] = []
+    for raw in items or []:
+        if not isinstance(raw, dict):
+            continue
+        title = str(raw.get("Title") or raw.get("title") or "").strip()
+        if not title:
+            continue
+        publisher = str(raw.get("Publisher") or raw.get("publisher") or "")
+        link = str(raw.get("Link") or raw.get("link") or raw.get("url") or "")
+        official = is_official_source(publisher, link)
+        if is_rumor_headline(title, publisher, link):
+            continue
+        pub_raw = raw.get("published_at", raw.get("Published", raw.get("published")))
+        published_at = pub_raw if isinstance(pub_raw, datetime) else parse_published_at(pub_raw)
+        ok, _r = evaluate_news_freshness(published_at, current=now, is_official=official)
+        if not ok:
+            continue
+        ok, _r = evaluate_session_guardrail(title, published_at, current=now, is_official=official)
+        if not ok:
+            continue
+        cls = classify_market_news(title) if classify else None
+        if classify and not cls:
+            continue
+        if store.contains(title, link):
+            continue
+        norm = _normalize_title(title)
+        shingles_now = _title_shingles(norm)
+        if any(_jaccard(shingles_now, _title_shingles(n)) >= _FUZZY_JACCARD_THRESHOLD for n in batch_norms):
+            continue
+        batch_norms.append(norm)
+        item = dict(raw)
+        item.update({
+            "Title": title, "Publisher": publisher, "Link": link,
+            "published_at": published_at,
+            "published_at_iso": published_at.isoformat(),
+            "published_label": format_published_ist(published_at),
+            "age_label": news_freshness_label(published_at, now),
+            "is_official": official,
+        })
+        if cls:
+            item.update(cls)
+        out.append(item)
+    out.sort(key=lambda it: it["published_at"], reverse=True)
+    return out
 
 
 def _short_text(text: Any, limit: int = 180) -> str:
@@ -582,16 +929,34 @@ def format_market_shock_alert(shock: dict[str, Any], headlines: list[str] | None
     return "\n".join(lines)
 
 
-def format_news_alert(classified: dict[str, Any], title: str, publisher: str = "") -> str:
-    """Format a breaking-news alert: headline first, then impact + action (mobile-first)."""
+def format_news_alert(classified: dict[str, Any], title: str, publisher: str = "",
+                      published_at: Any = None, *, current: datetime | None = None) -> str:
+    """Format a breaking-news alert: headline, REAL published time, impact + action.
+
+    published_at may be a datetime or any parseable source timestamp; when
+    absent it is taken from classified["published_at"/"published_at_iso"/
+    "Published"]. Shows Published IST + age alongside alert IST so freshness
+    is verifiable at a glance. Action is re-aligned to sentiment here too,
+    so even a hand-built classified dict can never say gap-up on Negative.
+    """
     sentiment = classified.get("sentiment", "Neutral")
     emoji = {"Negative": "🔴", "Positive": "🟢"}.get(sentiment, "🟡")
     topic = classified.get("topic", "Market News")
     impact = _short_text(classified.get("impact", ""), 170)
-    action = _short_text(classified.get("action", ""), 170)
+    action = _short_text(
+        _sentiment_aligned_action(str(classified.get("action", "") or ""), sentiment)
+        if sentiment == "Negative" else (classified.get("action", "") or _sentiment_aligned_action("", sentiment)),
+        170,
+    )
+    pub_dt = published_at if isinstance(published_at, datetime) else parse_published_at(
+        published_at if published_at is not None else classified.get(
+            "published_at", classified.get("published_at_iso", classified.get("Published", ""))))
+    now = current.astimezone(IST) if current else now_ist()
+    pub_part = (f" • Published: {format_published_ist(pub_dt)} ({news_freshness_label(pub_dt, now)})"
+                if pub_dt is not None else " • Published: unknown")
     lines = [
         f"{emoji} {sentiment.upper()} NEWS — {topic}",
-        f"🕐 {now_ist().strftime('%d %b, %I:%M %p IST')}" + (f" • {publisher}" if publisher else ""),
+        f"🕐 Alert: {now.strftime('%d %b, %I:%M %p IST')}{pub_part}" + (f" • {publisher}" if publisher else ""),
         "",
         f"📰 {_short_text(title, 220)}",
     ]
@@ -632,8 +997,10 @@ def format_premarket_briefing(
     for item in (breaking or [])[:4]:
         sent = item.get("sentiment", "")
         emoji = {"Negative": "🔴", "Positive": "🟢"}.get(sent, "🟡")
+        _pub_label = item.get("published_label") or item.get("Published", "")
         lines.append(
             f"{emoji} {_short_text(item.get('Title', ''), 130)}"
+            + (f" (Published: {_pub_label})" if _pub_label else "")
         )
         shown += 1
     if not shown:

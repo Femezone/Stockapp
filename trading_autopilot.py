@@ -24,11 +24,13 @@ from alert_notifier import (
     check_market_shock,
     classify_market_news,
     dispatch_alerts,
+    filter_alertable_news,
     format_market_shock_alert,
     format_news_alert,
     format_premarket_briefing,
     format_session_summary,
     format_trade_alert,
+    get_seen_news_store,
     load_alert_config_defaults,
     market_session_status,
     now_ist,
@@ -204,20 +206,16 @@ def fetch_google_news_headless(query: str, limit: int = 15) -> list[dict[str, An
 
 
 def fetch_breaking_news_headless(limit_per_query: int = 8) -> list[dict[str, Any]]:
-    """Same multi-topic breaking-news scan as market_news.py, headless."""
-    seen, out = set(), []
+    """Same multi-topic breaking-news scan as market_news.py, headless.
+
+    STRICT gate via alert_notifier.filter_alertable_news: real RSS pubDate
+    -> IST <=2h + same IST day (unparseable dropped), rumor filter,
+    weekend/outside-hours guardrail, persistent seen_news.json dedupe.
+    """
+    raw_items: list[dict[str, Any]] = []
     for q in NEWS_QUERIES:
-        for art in fetch_google_news_headless(q, limit=limit_per_query):
-            title = art.get("Title", "")
-            key = re.sub(r"[^a-z0-9 ]", "", title.lower())[:80]
-            if not key or key in seen:
-                continue
-            seen.add(key)
-            cls = classify_market_news(title)
-            if not cls:
-                continue
-            out.append({**art, **cls})
-    return out
+        raw_items.extend(fetch_google_news_headless(q, limit=limit_per_query))
+    return filter_alertable_news(raw_items)
 
 
 def fetch_index_snapshots_headless() -> dict[str, dict[str, Any]]:
@@ -320,13 +318,21 @@ def run_market_alerts(
                     "sentiment": sentiment,
                     "impact": item.get("impact", ""),
                     "action": item.get("action", ""),
+                    "published_at": item.get("published_at"),
                 }
                 text = format_news_alert(
                     classified, item.get("Title", ""), item.get("Publisher", ""),
+                    item.get("published_at", item.get("Published", "")),
                 )
                 print(text)
                 res = dispatch_alerts(text, alert_cfg, send_telegram=send_tg, send_whatsapp=send_wa)
                 print("NewsNow dispatch:", res)
+                # Persist dedupe only after a successful send (retry-safe).
+                if any(r.get("ok") for r in res):
+                    get_seen_news_store().mark_seen(
+                        item.get("Title", ""), item.get("Link", ""),
+                        item.get("Publisher", ""), item.get("published_at"),
+                    )
                 alert_log.append({
                     "ticker": "MARKET", "action": action_key,
                     "timestamp_iso": now_ist().isoformat(),

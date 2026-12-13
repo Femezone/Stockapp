@@ -22,6 +22,7 @@ from alert_notifier import (
     format_premarket_briefing,
     format_session_summary,
     format_trade_alert,
+    get_seen_news_store,
     load_alert_config_defaults,
     market_session_status,
     now_ist,
@@ -1085,9 +1086,11 @@ def render_ai_trading_desk(
                         "sentiment": _sent,
                         "impact": _item.get("impact", ""),
                         "action": _item.get("action", ""),
+                        "published_at": _item.get("published_at"),
                     }
                     _text = format_news_alert(
                         _classified, _item.get("Title", ""), _item.get("Publisher", ""),
+                        _item.get("published_at", _item.get("Published", "")),
                     )
                     _res = dispatch_alerts(
                         _text,
@@ -1095,6 +1098,12 @@ def render_ai_trading_desk(
                         send_telegram=bool(st.session_state.get("alert_enable_telegram")),
                         send_whatsapp=bool(st.session_state.get("alert_enable_whatsapp")),
                     )
+                    # Persist dedupe (seen_news.json) only after a successful send
+                    if any(r.get("ok") for r in _res):
+                        get_seen_news_store().mark_seen(
+                            _item.get("Title", ""), _item.get("Link", ""),
+                            _item.get("Publisher", ""), _item.get("published_at"),
+                        )
                     _record_alert_dispatch(
                         ticker="MARKET", action=_action_key,
                         kind=f"NewsNow {_item.get('topic', '')}", results=_res,
@@ -1661,7 +1670,9 @@ def render_ai_trading_desk(
                     f"{_emoji} **{html.escape(str(_item.get('topic', 'News')))} ({html.escape(str(_sent))})** — "
                     f"{html.escape(str(_item.get('Title', '')))}  \n"
                     f"<span style='color:#64748b'>{html.escape(str(_item.get('Publisher', '')))} · "
-                    f"{html.escape(str(_item.get('Published', '')))}</span>",
+                    f"Published: {html.escape(str(_item.get('published_label') or _item.get('Published', '')))}"
+                    + (f" ({html.escape(str(_item.get('age_label', '')))})" if _item.get('age_label') else "")
+                    + "</span>",
                     unsafe_allow_html=True,
                 )
                 st.caption(f"Asar: {_item.get('impact', '')} · Action: {_item.get('action', '')}")
@@ -2020,7 +2031,8 @@ def render_news_alerts_section() -> None:
                 f"{_emoji} **{html.escape(str(_item.get('topic', 'News')))} ({html.escape(str(_sent))})** — "
                 f"{html.escape(str(_item.get('Title', '')))}  \n"
                 f"<span style='color:#64748b'>{html.escape(str(_item.get('Publisher', '')))} · "
-                f"{html.escape(str(_item.get('Published', '')))}</span>",
+                f"Published: {html.escape(str(_item.get('published_label') or _item.get('Published', '')))}"
+                + (f" ({html.escape(str(_item.get('age_label', '')))})" if _item.get('age_label') else "") + "</span>",
                 unsafe_allow_html=True,
             )
             st.caption(f"Asar: {_item.get('impact', '')} · Action: {_item.get('action', '')}")

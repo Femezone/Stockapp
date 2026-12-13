@@ -49,38 +49,35 @@ def fetch_google_news(query, limit=15):
     return articles
 
 
+BREAKING_NEWS_QUERIES = [
+    "Sensex Nifty market crash today",
+    "Federal Reserve rate hike cut Powell",
+    "crude oil prices surge fall Brent",
+    "India trade deal tariff postponed",
+    "RBI repo rate monetary policy",
+    "India government policy cabinet budget subsidy announcement",
+    "company wins big order deal crore contract stock India",
+    "SEBI probe fraud penalty ban company India shares",
+    "bulk deal block deal NSE BSE today",
+    "Japan Nikkei yen market selloff",
+    "war attack missile sanctions market",
+]
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch_market_breaking_news(limit_per_query=8):
     """Fetch market-moving headlines from Google News (multi-topic).
 
-    Returns deduped [{Title, Publisher, Published, Link, Topic, Sentiment,
-    Impact, Action}] sorted newest-first. Used by NewsNow monitor.
+    STRICT gate (alert_notifier.filter_alertable_news): real RSS pubDate ->
+    IST, <=2h old + same IST day (unparseable dropped), rumor filter,
+    weekend/outside-hours guardrail, persistent seen_news.json dedupe.
+    Returns [{Title, Publisher, Published, Link, published_at, published_label,
+    age_label, Topic/topic, Sentiment/sentiment, Impact/impact, Action/action}]
+    sorted newest-first. Used by NewsNow monitor + alert dispatch.
     """
-    from alert_notifier import classify_market_news
+    from alert_notifier import filter_alertable_news
 
-    queries = [
-        "Sensex Nifty market crash today",
-        "Federal Reserve rate hike cut Powell",
-        "crude oil prices surge fall Brent",
-        "India trade deal tariff postponed",
-        "RBI repo rate monetary policy",
-        "India government policy cabinet budget subsidy announcement",
-        "company wins big order deal crore contract stock India",
-        "SEBI probe fraud penalty ban company India shares",
-        "bulk deal block deal NSE BSE today",
-        "Japan Nikkei yen market selloff",
-        "war attack missile sanctions market",
-    ]
-    seen, out = set(), []
-    for q in queries:
-        for art in fetch_google_news(q, limit=limit_per_query):
-            title = art.get("Title", "")
-            key = re.sub(r"[^a-z0-9 ]", "", title.lower())[:80]
-            if not key or key in seen:
-                continue
-            seen.add(key)
-            cls = classify_market_news(title)
-            if not cls:
-                continue
-            out.append({**art, **cls})
-    return out
+    raw_items = []
+    for q in BREAKING_NEWS_QUERIES:
+        raw_items.extend(fetch_google_news(q, limit=limit_per_query))
+    return filter_alertable_news(raw_items)
