@@ -174,8 +174,7 @@ class SellLedgerTests(unittest.TestCase):
         g = _env(history=hist)
         rows = g["_sell_ledger_rows"]()
         self.assertEqual(rows[0]["Status"], "⚠ no matching Buy")
-        import numpy as _np
-        self.assertTrue(_np.isnan(rows[0]["Buy rate (₹)"]))  # blank, never "None" text
+        self.assertEqual(rows[0]["Buy rate (₹)"], "—")  # clean dash, never "None" text
 
     def test_partial_sell_matches_part_you_bought(self):
         hist = [
@@ -235,7 +234,7 @@ class AddMatchingBuyTests(unittest.TestCase):
         self.assertEqual(rows[0]["History Index"], 0)
 
     def test_source_has_edit_and_date_controls(self):
-        self.assertIn("pf_sell_editor", SRC)
+        self.assertIn("pf_sell_table", SRC)
         self.assertIn("Add matching Buy", SRC)
 
 
@@ -341,8 +340,8 @@ class InlineGridTests(unittest.TestCase):
         self.assertIn("pfe_date_", SRC)  # holdings editor date fields kept
 
 
-    def test_no_separate_row_editor_state(self):
-        # The old ButtonColumn row-edit flow (selection guard etc.) is gone;
-        # editing is cell-direct in the data_editor now.
-        self.assertNotIn("pf_sell_sel_prev", SRC)
-        self.assertNotIn("_is_new_click", SRC)
+    def test_selection_guard_present_for_edit_click(self):
+        # ButtonColumn selection persists; guard prevents the Edit click
+        # being re-read as Save on the rerun (row stays in edit mode).
+        self.assertIn("pf_sell_sel_prev", SRC)
+        self.assertIn("_is_new_click", SRC)
