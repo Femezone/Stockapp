@@ -233,7 +233,7 @@ class AddMatchingBuyTests(unittest.TestCase):
         self.assertEqual(rows[0]["History Index"], 0)
 
     def test_source_has_edit_and_date_controls(self):
-        self.assertIn("pf_sell_table", SRC)
+        self.assertIn("pf_sell_editor", SRC)
         self.assertIn("Add matching Buy", SRC)
 
 
@@ -325,22 +325,21 @@ class InlineGridTests(unittest.TestCase):
         # nothing was mutated
         self.assertEqual(g["st"].session_state["trade_history"][0]["Price"], 120.0)
 
-    def test_source_row_level_edit_save_flow(self):
-        # User's exact ask: Edit click -> that row's cells editable ->
-        # 💾 Save button in the same Action column of that row.
-        self.assertIn("pf_sell_edit_pos", SRC)
-        self.assertIn('"💾 Save"', SRC)
-        self.assertIn("pfr_qty_", SRC)
-        self.assertIn("pfr_price_", SRC)
-        # data_editor grid is gone, old separate form is gone
-        self.assertNotIn("st.data_editor(", SRC)
+    def test_source_same_table_inline_editor(self):
+        # User's exact ask (final): NO separate table/form/popup — edit
+        # happens inside the Sell History table cells themselves, Save
+        # button right under that same table.
+        self.assertIn("st.data_editor(", SRC)
+        self.assertIn("pf_sell_editor", SRC)
+        self.assertIn("💾 Save edits", SRC)
+        self.assertIn('"History Index": None', SRC)  # hidden internal col
         self.assertNotIn("pf_sell_inline_", SRC)
-        self.assertNotIn("💾 Save table edits", SRC)
+        self.assertNotIn("pf_sell_edit_pos", SRC)
         self.assertIn("pfe_date_", SRC)  # holdings editor date fields kept
 
 
-    def test_selection_change_guard_present(self):
-        # ButtonColumn selection persists across reruns; without this guard
-        # the row-level edit mode closed instantly ("it's not working").
-        self.assertIn("pf_sell_sel_prev", SRC)
-        self.assertIn("_is_new_click", SRC)
+    def test_no_separate_row_editor_state(self):
+        # The old ButtonColumn row-edit flow (selection guard etc.) is gone;
+        # editing is cell-direct in the data_editor now.
+        self.assertNotIn("pf_sell_sel_prev", SRC)
+        self.assertNotIn("_is_new_click", SRC)
