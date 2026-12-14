@@ -52,7 +52,7 @@ def _env(holdings=None, history=None):
     g["persist_stock_profile"] = lambda: None
     for fname in ("apply_portfolio_trade", "_recompute_portfolio_from_history",
                   "_close_position", "_parse_entry_time", "_sell_ledger_rows",
-                  "_add_matching_buy"):
+                  "_add_matching_buy", "_apply_sell_edit"):
         exec(compile(ast.Module(body=[_load(fname)], type_ignores=[]),
                      "<stockapp>", "exec"), g)
     return g
@@ -258,5 +258,41 @@ class AutoCloseTabTests(unittest.TestCase):
 
     def test_manual_close_tab_button_present(self):
         self.assertIn("✕ Close tab", SRC)
+
+
+class InlineSellEditTests(unittest.TestCase):
+    def test_inline_edit_updates_rate_and_pnl(self):
+        hist = [
+            {"Time": "2026-12-14 15:25", "Side": "Sell", "Ticker": "SANSERA.NS",
+             "Quantity": 1, "Price": 5371.0, "Company": "Sansera"},
+            buy("SANSERA.NS", 1, 4986.20),
+        ]
+        g = _env(history=hist)
+        ok, msg = g["_apply_sell_edit"](0, 1, 5500.0, "2026-12-14 15:25", "Sansera")
+        self.assertTrue(ok, msg)
+        rows = g["_sell_ledger_rows"]()
+        self.assertEqual(rows[0]["Sell rate (₹)"], 5500.0)
+        self.assertAlmostEqual(rows[0]["Realized P&L (₹)"], 513.80, places=2)
+
+    def test_inline_edit_stale_index_rejected(self):
+        g = _env(history=[buy("X.NS", 1, 100.0)])
+        ok, msg = g["_apply_sell_edit"](99, 1, 120.0, "2026-12-14 10:00", "X")
+        self.assertFalse(ok)
+
+    def test_inline_edit_bad_date_rejected(self):
+        hist = [{"Time": "2026-12-14 15:25", "Side": "Sell", "Ticker": "X.NS",
+                 "Quantity": 1, "Price": 120.0, "Company": "X"},
+                buy("X.NS", 1, 100.0)]
+        g = _env(history=hist)
+        ok, _ = g["_apply_sell_edit"](0, 1, 130.0, "14-12-2026", "X")
+        self.assertFalse(ok)
+
+    def test_source_uses_inline_form_not_bottom_editor(self):
+        self.assertIn("pf_sell_inline_", SRC)
+        self.assertIn("💾 Save row", SRC)
+        self.assertIn("pf_sell_edit_idx", SRC)
+        # Sell selection must NOT open the bottom ticker editor anymore
+        self.assertIn("st.session_state.pf_edit_ticker = None", SRC)
+
 
         self.assertIn("pfe_date_", SRC)
