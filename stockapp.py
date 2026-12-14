@@ -1377,7 +1377,9 @@ def apply_portfolio_trade(holdings, ticker, name, quantity, price, side):
     realized = 0.0
     if side == "Sell":
         if index is None or quantity > updated[index]["shares"]:
-            return holdings, 0.0, "Sell quantity cannot exceed the shares in this portfolio."
+            _held = 0 if index is None else updated[index]["shares"]
+            return holdings, 0.0, (f"Sell quantity ({quantity}) cannot exceed the shares "
+                                    f"in this portfolio (held: {_held}).")
         position = updated[index]
         realized = (price - position["avg_cost"]) * quantity
         position["shares"] -= quantity
@@ -1875,6 +1877,31 @@ def _render_portfolio_ticker_editor():
         st.caption(f"{_tick} ki koi entry nahi mili.")
         return
     st.markdown(f"##### Edit entries — {_tick}")
+    # Close position: appends a fresh Sell for the FULL current holding at a
+    # price the user confirms (default = avg cost). Mutating an old Buy entry
+    # into a Sell breaks the chronological rebuild, hence this separate path.
+    _holding = next((h for h in st.session_state.custom_holdings
+                     if h.get("ticker") == _tick), None)
+    if _holding is not None and int(_holding.get("shares", 0)) > 0:
+        with st.container(border=True):
+            st.markdown(f"**Close position — {_tick}** (sell all {int(_holding['shares'])} shares)")
+            with st.form(f"pf_closepos_{_tick}"):
+                _cp_col1, _cp_col2 = st.columns([2, 1])
+                _close_price = _cp_col1.number_input(
+                    "Sell price (₹)", min_value=0.01, step=0.05,
+                    value=float(_holding.get("avg_cost") or 0.01),
+                    key=f"pf_close_price_{_tick}",
+                )
+                _do_close = _cp_col2.form_submit_button(
+                    "Close position", type="primary", width="stretch")
+            if _do_close:
+                _ok, _msg = _close_position(_tick, _close_price)
+                if _ok:
+                    st.success(_msg)
+                    st.session_state.pf_edit_ticker = None
+                    st.rerun(scope="app")
+                else:
+                    st.error(_msg)
     for _idx, _entry in _entries:
         with st.container(border=True):
             _hc1, _hc2 = st.columns([4, 1], gap="small", vertical_alignment="center")
@@ -1899,11 +1926,14 @@ def _render_portfolio_ticker_editor():
                     key=f"pfe_comp_{_idx}")
                 _saved = st.form_submit_button("Save", type="primary")
             if _saved:
+                _old_entry = dict(_hist[_idx])
                 _hist[_idx] = {**_entry, "Side": _nside, "Quantity": int(_nqty),
                                "Price": float(_nprice), "Company": _ncomp.strip()}
                 _holdings, _realized, _error = _recompute_portfolio_from_history()
                 if _error:
-                    st.error(_error)
+                    # Roll back: never leave a broken entry in the history.
+                    _hist[_idx] = _old_entry
+                    st.error(_error + " Entry pehle jaisi hi rakhi gayi hai.")
                 else:
                     st.session_state.custom_holdings = _holdings
                     st.session_state.realized_pnl = _realized
@@ -1922,11 +1952,12 @@ def _render_portfolio_ticker_editor():
                     st.markdown("<span style='color:#dc2626;font-weight:700'>Sure? Ye entry delete ho jayegi.</span>", unsafe_allow_html=True)
                 with _dc2:
                     if st.button("Yes, delete", key=f"pf_del_yes_{_idx}", type="primary", width="stretch"):
-                        del _hist[_idx]
+                        _removed = _hist.pop(_idx)
                         st.session_state.pf_del_pending = None
                         _holdings, _realized, _error = _recompute_portfolio_from_history()
                         if _error:
-                            st.error(_error)
+                            _hist.insert(_idx, _removed)  # rollback
+                            st.error(_error + " Entry delete nahi hui.")
                         else:
                             st.session_state.custom_holdings = _holdings
                             st.session_state.realized_pnl = _realized
@@ -2080,6 +2111,10 @@ if selected and selected_section == "Portfolio":
             trade_price_key = f"trade_price_{ticker}"
             if trade_price_key not in st.session_state:
                 st.session_state[trade_price_key] = float(selected_data["price"])
+            _held_now = next((int(h.get("shares", 0)) for h in st.session_state.custom_holdings
+                              if h.get("ticker") == ticker), 0)
+            st.caption(f"{ticker}: holding = {_held_now} share(s) — Sell quantity isse zyada nahi ho sakta. "
+                       f"Price field mein latest quote pre-filled hai, zaroorat ho toh badal dein.")
             with st.form(f"trade_form_{ticker}"):
                 _side_col, quantity_col, price_col, submit_col = st.columns(
                     [1.3, 1, 1.3, 1], vertical_alignment="bottom",
@@ -2620,18 +2655,72 @@ def scan_opportunities(tickers, names_json):
 
 
 def _recompute_portfolio_from_history():
-    """Rebuild holdings + realized P&L from trade_history (chronological)."""
+    """Rebuild holdings + realized P&L from trade_history (chronological).
+
+    A Sell whose matching Buy comes later in the (newest-first) history is
+    tolerated as an opening short position instead of aborting the whole
+    rebuild — this is exactly what happens when the user flips a Buy entry
+    to Sell in the editor (the entry sits at its original chronological
+    position, before/without a preceding Buy). The short position carries
+    avg_cost = sell price so a later Buy closes it and books realized P&L.
+    Real oversells of an existing long still error via apply_portfolio_trade.
+    """
     holdings, realized_total = [], 0.0
     for entry in reversed(st.session_state.trade_history):
         updated, realized, error = apply_portfolio_trade(
             holdings, entry["Ticker"], entry.get("Company", entry["Ticker"]),
             int(entry["Quantity"]), float(entry["Price"]), entry["Side"],
         )
+        if error and entry.get("Side") == "Sell":
+            _held = next((h for h in holdings if h["ticker"] == entry["Ticker"]), None)
+            if _held is None:
+                # No position at all for this ticker at this point in the
+                # replay -> opening short. (A partially-covered sell against
+                # an existing long still errors above and is NOT tolerated.)
+                updated = [dict(h) for h in holdings]
+                updated.append({
+                    "ticker": entry["Ticker"], "shares": -int(entry["Quantity"]),
+                    "avg_cost": float(entry["Price"]), "asset_type": "Stock",
+                    "name": entry.get("Company", entry["Ticker"]),
+                })
+                error, realized = "", 0.0
         if error:
             return None, None, f"Cannot rebuild portfolio: {error}"
         holdings, realized_total = updated, realized_total + realized
         entry["Realized P&L"] = realized
     return holdings, realized_total, ""
+
+
+def _close_position(ticker, price):
+    """Append a Sell entry that closes the full current holding of `ticker`
+    at `price`. Returns (ok, message). Used by the editor's Close position
+    button so closing never mutates an old Buy entry (which breaks the
+    chronological replay)."""
+    holding = next((h for h in st.session_state.custom_holdings
+                    if h.get("ticker") == ticker), None)
+    if holding is None or int(holding.get("shares", 0)) <= 0:
+        return False, f"No open position in {ticker} to close."
+    qty = int(holding["shares"])
+    updated, realized, error = apply_portfolio_trade(
+        st.session_state.custom_holdings, ticker,
+        holding.get("name", ticker), qty, float(price), "Sell",
+    )
+    if error:
+        return False, error
+    st.session_state.custom_holdings = updated
+    st.session_state.realized_pnl = float(st.session_state.get("realized_pnl", 0.0)) + realized
+    st.session_state.trade_history.insert(0, {
+        "Time": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "Side": "Sell", "Ticker": ticker, "Quantity": qty,
+        "Price": float(price), "Realized P&L": realized,
+        "Company": holding.get("name", ""),
+    })
+    try:
+        persist_stock_profile()
+    except (sqlite3.Error, OSError) as exc:
+        print(f"Stock profile save error: {type(exc).__name__}")
+        return False, "Closed in this session, but could not be saved. Please retry."
+    return True, f"Closed {qty} × {ticker} @ ₹{float(price):,.2f} (realized ₹{realized:+,.2f})."
 
 
 @st.fragment(run_every="300s")
@@ -2705,9 +2794,11 @@ def render_portfolio():
                 st.session_state.pf_edit_ticker = _sel_tick
                 st.session_state.pf_del_pending = None
                 st.rerun(scope="app")
-        elif st.session_state.get("pf_edit_ticker"):
-            st.session_state.pf_edit_ticker = None
-            st.rerun(scope="app")
+        # NOTE: selection cleared -> editor stays open on purpose. The old
+        # behaviour cleared pf_edit_ticker here, which made the Edit panel
+        # vanish on the next fragment rerun ("Close button not working").
+        # Only the panel's own Close button (or a successful save/delete)
+        # closes it now.
     if st.session_state.trade_history:
         with st.expander("Recent portfolio entries"):
             st.dataframe(
