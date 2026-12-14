@@ -233,7 +233,7 @@ class AddMatchingBuyTests(unittest.TestCase):
         self.assertEqual(rows[0]["History Index"], 0)
 
     def test_source_has_edit_and_date_controls(self):
-        self.assertIn("pf_sell_editor", SRC)
+        self.assertIn("pf_sell_table", SRC)
         self.assertIn("Add matching Buy", SRC)
 
 
@@ -325,15 +325,15 @@ class InlineGridTests(unittest.TestCase):
         # nothing was mutated
         self.assertEqual(g["st"].session_state["trade_history"][0]["Price"], 120.0)
 
-    def test_source_uses_data_editor_inline_grid(self):
-        self.assertIn("st.data_editor(", SRC)
-        self.assertIn("pf_sell_editor", SRC)
-        self.assertIn("💾 Save table edits", SRC)
-        self.assertIn('"History Index": None', SRC)  # hidden internal col
-        # old separate form is gone
+    def test_source_row_level_edit_save_flow(self):
+        # User's exact ask: Edit click -> that row's cells editable ->
+        # 💾 Save button in the same Action column of that row.
+        self.assertIn("pf_sell_edit_pos", SRC)
+        self.assertIn('"💾 Save"', SRC)
+        self.assertIn("pfr_qty_", SRC)
+        self.assertIn("pfr_price_", SRC)
+        # data_editor grid is gone, old separate form is gone
+        self.assertNotIn("st.data_editor(", SRC)
         self.assertNotIn("pf_sell_inline_", SRC)
-
-    def test_source_no_separate_inline_form_any_more(self):
-        self.assertNotIn("pf_sell_inline_", SRC)
-        self.assertNotIn("💾 Save row", SRC)
+        self.assertNotIn("💾 Save table edits", SRC)
         self.assertIn("pfe_date_", SRC)  # holdings editor date fields kept
