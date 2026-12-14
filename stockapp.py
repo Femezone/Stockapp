@@ -1279,7 +1279,8 @@ def get_indian_ipos_with_gmp():
         elif col.startswith("IPO Size"):
             df = df.rename(columns={col: "IPO Size"})
         elif col.startswith("BoA"):
-            df = df.rename(columns={col: "Allotment"})
+            # Source header "BoA Dt" = basis-of-allotment date.
+            df = df.rename(columns={col: "Allotment (BoA Dt)"})
         elif col.startswith("Updated"):
             df = df.rename(columns={col: "Updated"})
         elif col.startswith("Anchor"):
@@ -1287,9 +1288,27 @@ def get_indian_ipos_with_gmp():
     if "Company" not in df.columns:
         return pd.DataFrame()
     df = df[df["Company"].notna() & (df["Company"].astype(str).str.strip() != "")]
-    df["Company"] = df["Company"].astype(str).str.replace(r"\s*(NSE SME|BSE SME|Mainboard)?\s*IPO\s*[OU]?\s*$", "", regex=True).str.strip()
-    df["Company"] = df["Company"].str.replace(r"\s*(NSE SME|BSE SME|Mainboard)\s*$", "", regex=True).str.strip()
-    df["Company"] = df["Company"].str.replace(r"\s+", " ", regex=True)
+    # Source names carry a trailing tag we must strip BEFORE it pollutes the
+    # company name, e.g. "Paptech Corp BSE SMEU", "Govindah Nutrition BSE SMEO",
+    # "Atomberg Technologies IPOO", "Lalbaba Engineering IPOCT",
+    # "InCred Holdings IPOC" (U=Upcoming, O=Open, C=Closed, CT=Closed Today).
+    # Older listed rows also arrive mangled, e.g.
+    # "Gujarat Victory Forging IPO[email protected] (0%)" (Cloudflare email
+    # obfuscation + a trailing GMP-% in parens). Extract the segment, then drop
+    # everything from the first BSE/NSE SME or IPO tag onwards.
+    df["Company"] = df["Company"].astype(str).str.replace("\xa0", " ", regex=False)
+    # NB: no \b after SME — in "BSE SMEU" the status letter U follows SME
+    # directly, so a word boundary there would never match.
+    df["Segment"] = df["Company"].str.extract(r"\s+(BSE SME|NSE SME)", expand=False).fillna("Mainboard")
+    df["Company"] = df["Company"].str.replace(r"\s+(BSE SME|NSE SME).*$", "", regex=True)
+    df["Company"] = df["Company"].str.replace(r"\s+IPO(\[email protected\])?(\s*\(.*\))?\s*$", "", regex=True)
+    df["Company"] = df["Company"].str.replace(r"\s+IPO[OUCT]+\s*$", "", regex=True)
+    df["Company"] = df["Company"].str.replace(r"\s+", " ", regex=True).str.strip()
+    # Drop repeated header rows embedded in the table body, and empty names.
+    df = df[df["Company"].str.lower().notna()
+            & (df["Company"].str.strip() != "")
+            & (df["Company"].str.strip().str.lower() != "name")
+            & (df["Company"].str.strip().str.lower() != "nan")]
 
     def _first_amount(s):
         m = re.search(r"[₹]?\s*(-?[\d,]*\.?\d+)", str(s or ""))
@@ -1299,6 +1318,9 @@ def get_indian_ipos_with_gmp():
         df["GMP (₹)"] = df["GMP"].map(_first_amount)
     if "Price" in df.columns:
         df["Issue Price (₹)"] = df["Price"].map(_parse_inr_amount)
+        # Upcoming IPOs sometimes carry a placeholder price of 0 — show that
+        # as missing instead of a misleading ₹0.00 issue price / listing.
+        df.loc[df["Issue Price (₹)"] == 0, "Issue Price (₹)"] = np.nan
     if "GMP (₹)" in df.columns and "Issue Price (₹)" in df.columns:
         df["Expected Listing (₹)"] = df["Issue Price (₹)"] + df["GMP (₹)"]
         df["GMP %"] = np.where(
@@ -1306,7 +1328,19 @@ def get_indian_ipos_with_gmp():
             df["GMP (₹)"] / df["Issue Price (₹)"] * 100,
             np.nan,
         )
-    keep = [c for c in ["Company", "Open", "Close", "Listing", "Allotment", "Issue Price (₹)",
+    # Cells like "10-Dec GMP: 83" / "14-Dec GMP: 94" (open/close/listing with
+    # that day's GMP appended) — keep only the day-month part for display and
+    # for the Open/Upcoming/Closed status computation below.
+    def _clean_day_month(s):
+        m = re.search(r"(\d{1,2}-[A-Za-z]{3})", str(s or ""))
+        return m.group(1) if m else str(s or "").strip()
+    for _col in ("Open", "Close", "Listing", "Allotment (BoA Dt)"):
+        if _col in df.columns:
+            df[_col] = df[_col].map(_clean_day_month)
+    for _col in ("GMP (₹)", "Expected Listing (₹)", "GMP %"):
+        if _col in df.columns:
+            df[_col] = df[_col].round(1 if _col == "GMP %" else 2)
+    keep = [c for c in ["Company", "Segment", "Open", "Close", "Listing", "Allotment (BoA Dt)", "Issue Price (₹)",
                          "GMP (₹)", "Expected Listing (₹)", "GMP %", "IPO Size", "Lot", "Sub", "Updated"]
             if c in df.columns]
     return df[keep].reset_index(drop=True)
@@ -3522,19 +3556,39 @@ elif selected_section == "Scenarios & IPOs":
     if ipo_frame is not None and not ipo_frame.empty:
         today = date.today()
 
+        def _ipo_day(cell):
+            """Parse a '12-Dec' style cell to a date near today (handles the
+            Dec->Jan year rollover, e.g. a late-Dec IPO seen in January)."""
+            m = re.search(r"(\d{1,2})-([A-Za-z]{3})", str(cell or ""))
+            if not m:
+                return None
+            try:
+                d = datetime.strptime(m.group(0), "%d-%b").replace(year=today.year).date()
+            except ValueError:
+                return None
+            if (d - today).days > 180:
+                d = d.replace(year=today.year - 1)
+            elif (today - d).days > 180:
+                d = d.replace(year=today.year + 1)
+            return d
+
         def _ipo_status(row):
-            close_raw = str(row.get("Close", "") or "")
-            # Open column cells like "10-Dec GMP: 74" mean the IPO is OPEN now
-            if "O" in str(row.get("Open", "")) and "GMP:" in str(row.get("Open", "")):
+            # Status comes from the actual dates: Open <= today <= Close is
+            # OPEN. (The old check looked for a capital "O" inside the Open
+            # cell, which never occurs in "10-Dec GMP: 83", so every open
+            # IPO was wrongly shown as Upcoming.)
+            open_d = _ipo_day(row.get("Open"))
+            close_d = _ipo_day(row.get("Close"))
+            if open_d and close_d:
+                if today < open_d:
+                    return "🔵 Upcoming"
+                if today > close_d:
+                    return "⚪ Closed"
                 return "🟢 Open"
-            m = re.search(r"(\d{1,2})-([A-Za-z]{3})", close_raw)
-            if m:
-                try:
-                    close_d = datetime.strptime(m.group(0), "%d-%b").replace(year=today.year).date()
-                    if close_d < today:
-                        return "⚪ Closed"
-                except ValueError:
-                    pass
+            if close_d and close_d < today:
+                return "⚪ Closed"
+            if open_d and open_d > today:
+                return "🔵 Upcoming"
             return "🔵 Upcoming"
 
         ipo_frame = ipo_frame.assign(Status=ipo_frame.apply(_ipo_status, axis=1))
