@@ -3127,7 +3127,6 @@ def render_portfolio():
                     st.session_state["_trade_flash"] = f"⚠ {_msg3}"
                 st.rerun(scope="app")
         _ledger_df["Edit"] = "✏️ Edit"
-        _dis = {c: False for c in _ledger_df.columns}
         _ledger_event = st.dataframe(
             _ledger_df.style.format({
                 "Buy rate (₹)": "₹{:,.2f}", "Sell rate (₹)": "₹{:,.2f}",
@@ -3135,7 +3134,6 @@ def render_portfolio():
                 "Qty": "{:,.0f}",
             }, na_rep="—").map(_pos_green, subset=["Realized P&L (₹)", "P&L %"]),
             width="stretch", hide_index=True,
-            disabled=list(_ledger_df.columns),
             column_config={"Edit": st.column_config.ButtonColumn("Edit", width="small")},
             on_select="rerun", selection_mode="single-row", key="pf_sell_table",
             alt="Sell ledger with buy rate, sell rate, date and realized P&L",
