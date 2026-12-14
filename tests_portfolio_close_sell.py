@@ -51,7 +51,7 @@ def _env(holdings=None, history=None):
         trade_history=list(history or []), realized_pnl=0.0)})()
     g["persist_stock_profile"] = lambda: None
     for fname in ("apply_portfolio_trade", "_recompute_portfolio_from_history",
-                  "_close_position"):
+                  "_close_position", "_parse_entry_time", "_sell_ledger_rows"):
         exec(compile(ast.Module(body=[_load(fname)], type_ignores=[]),
                      "<stockapp>", "exec"), g)
     return g
@@ -86,8 +86,9 @@ class RebuildTests(unittest.TestCase):
         g = _env(history=[flipped])
         holdings, realized, error = g["_recompute_portfolio_from_history"]()
         self.assertEqual(error, "")
-        self.assertEqual(holdings[0]["ticker"], "SANSERA.NS")
-        self.assertEqual(holdings[0]["shares"], -1)  # opening short
+        # Orphaned short is dropped from holdings display (stays in the
+        # Sell ledger, flagged "no matching Buy"), not shown as -1 share.
+        self.assertEqual(holdings, [])
 
     def test_real_oversell_still_errors(self):
         # trade_history is newest-first: Sell(9) is the newest entry, Buy(5)
@@ -145,3 +146,65 @@ class SourceGuardsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class SellLedgerTests(unittest.TestCase):
+    def test_matched_sell_gets_buy_rate_pnl_and_hold_days(self):
+        hist = [
+            {"Time": "2026-12-14 15:25", "Side": "Sell", "Ticker": "SANSERA.NS",
+             "Quantity": 1, "Price": 5371.0, "Company": "Sansera"},
+            buy("SANSERA.NS", 1, 4986.20),
+        ]
+        hist[1]["Company"] = "Sansera"
+        g = _env(history=hist)
+        rows = g["_sell_ledger_rows"]()
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual(r["Buy rate (₹)"], 4986.20)
+        self.assertEqual(r["Buy date"], "2026-12-10 11:29")
+        self.assertAlmostEqual(r["Realized P&L (₹)"], 384.80, places=2)
+        self.assertEqual(r["Hold (days)"], 4)
+        self.assertEqual(r["Status"], "✓ matched")
+
+    def test_flipped_sell_flagged_no_matching_buy(self):
+        hist = [dict(buy("SANSERA.NS", 1, 5332.20), Side="Sell")]
+        g = _env(history=hist)
+        rows = g["_sell_ledger_rows"]()
+        self.assertEqual(rows[0]["Status"], "⚠ no matching Buy")
+        self.assertIsNone(rows[0]["Buy rate (₹)"])
+
+    def test_partial_sell_matches_part_you_bought(self):
+        hist = [
+            {"Time": "2026-12-12 10:00", "Side": "Sell", "Ticker": "X.NS",
+             "Quantity": 10, "Price": 120.0, "Company": "X"},
+            {"Time": "2026-12-10 10:00", "Side": "Buy", "Ticker": "X.NS",
+             "Quantity": 4, "Price": 100.0, "Company": "X"},
+        ]
+        g = _env(history=hist)
+        rows = g["_sell_ledger_rows"]()
+        self.assertEqual(rows[0]["Status"], "⚠ partial")
+        self.assertAlmostEqual(rows[0]["Realized P&L (₹)"], 80.0, places=2)
+
+    def test_covering_short_buy_books_realized(self):
+        g = _env()
+        apt = g["apply_portfolio_trade"]
+        short = [{"ticker": "S.NS", "shares": -1, "avg_cost": 5332.20,
+                  "asset_type": "Stock", "name": "S"}]
+        updated, realized, err = apt(short, "S.NS", "S", 1, 4986.20, "Buy")
+        self.assertEqual((updated, err), ([], ""))
+        self.assertAlmostEqual(realized, 346.0, places=2)
+
+    def test_recompute_drops_orphaned_short_from_holdings(self):
+        flipped = dict(buy("SANSERA.NS", 1, 5332.20), Side="Sell")
+        g = _env(history=[flipped])
+        holdings, _, error = g["_recompute_portfolio_from_history"]()
+        self.assertEqual(error, "")
+        self.assertEqual(holdings, [])  # -1 short must not pollute holdings
+
+
+class SourceGuardsTests2(unittest.TestCase):
+    def test_sell_history_section_present(self):
+        self.assertIn("Sell History", SRC)
+        self.assertIn("_sell_ledger_rows()", SRC)
+        self.assertIn("Realized P&L (booked)", SRC)

@@ -1393,9 +1393,23 @@ def apply_portfolio_trade(holdings, ticker, name, quantity, price, side):
             })
         else:
             position = updated[index]
-            old_cost = position["shares"] * position["avg_cost"]
-            position["shares"] += quantity
-            position["avg_cost"] = (old_cost + quantity * price) / position["shares"]
+            if position["shares"] < 0:
+                # Covering an opening short (created when a Buy entry was
+                # flipped to Sell in the editor): buying back books realized
+                # P&L instead of dividing by a zero/negative share count.
+                cover = min(quantity, -position["shares"])
+                realized = (position["avg_cost"] - price) * cover
+                position["shares"] += quantity
+                if position["shares"] == 0:
+                    updated.pop(index)
+                elif position["shares"] < 0:
+                    pass  # still short, avg_cost stays the short rate
+                else:  # flipped long: remainder is a fresh buy at this price
+                    position["avg_cost"] = price
+            else:
+                old_cost = position["shares"] * position["avg_cost"]
+                position["shares"] += quantity
+                position["avg_cost"] = (old_cost + quantity * price) / position["shares"]
     else:
         return holdings, 0.0, "Choose Buy or Sell."
     return updated, realized, ""
@@ -1767,6 +1781,9 @@ if st.session_state.stock_profile_loaded_for != st.session_state.stock_user_emai
     st.session_state.watchlists = _wl_lists
     st.session_state.watchlist_names = _wl_names
     st.session_state.active_watchlist_idx = 0
+    # Drop orphaned negative (short/flipped) holdings from older saves so a
+    # flipped entry's phantom -1 share does not pollute the portfolio table.
+    holdings = [h for h in holdings if int(h.get("shares", 0) or 0) > 0]
     st.session_state.custom_holdings = holdings
     _sync_personal_watchlist()
     st.session_state.realized_pnl = realized_pnl
@@ -2166,6 +2183,7 @@ if selected and selected_section == "Portfolio":
                         "Quantity": int(quantity),
                         "Price": float(trade_price),
                         "Realized P&L": realized,
+                        "Company": selected.get("name", ticker),
                     })
                     try:
                         persist_stock_profile()
@@ -2688,7 +2706,82 @@ def _recompute_portfolio_from_history():
             return None, None, f"Cannot rebuild portfolio: {error}"
         holdings, realized_total = updated, realized_total + realized
         entry["Realized P&L"] = realized
+    # Drop orphaned opening shorts (flipped-Buy leftovers): a negative
+    # holding in the portfolio table looks like a sold stock that never
+    # settled. The Sell entry itself stays in history (and in the Sell
+    # ledger below, flagged), it just stops polluting holdings.
+    holdings = [h for h in holdings if int(h.get("shares", 0)) > 0]
     return holdings, realized_total, ""
+
+
+def _parse_entry_time(s):
+    try:
+        return datetime.strptime(str(s or ""), "%Y-%m-%d %H:%M")
+    except (TypeError, ValueError):
+        return None
+
+
+def _sell_ledger_rows():
+    """One row per Sell in trade_history (newest first), enriched FIFO-style:
+    each Sell is matched against the oldest unmatched Buy lots of the same
+    ticker that come earlier in time. Gives buy rate/date, realized P&L and
+    holding days even for entries whose stored 'Realized P&L' is stale/0.
+    Unmatched sells (flipped entries / opening shorts) are flagged."""
+    history = st.session_state.get("trade_history") or []
+    lots = {}  # ticker -> list of [qty_left, price, time_dt, time_str]
+    rows = []
+    for entry in reversed(history):  # chronological replay
+        ticker = entry.get("Ticker", "")
+        side = entry.get("Side", "")
+        try:
+            qty = int(entry.get("Quantity") or 0)
+            price = float(entry.get("Price") or 0)
+        except (TypeError, ValueError):
+            continue
+        if side == "Buy":
+            lots.setdefault(ticker, []).append([qty, price, _parse_entry_time(entry.get("Time")), entry.get("Time", "")])
+        elif side == "Sell":
+            remaining, matched_qty, cost_sum, buy_time = qty, 0, 0.0, None
+            queue = lots.setdefault(ticker, [])
+            while remaining > 0 and queue:
+                lot_qty, lot_price, lot_dt, lot_time = queue[0]
+                take = min(remaining, lot_qty)
+                cost_sum += take * lot_price
+                matched_qty += take
+                remaining -= take
+                lot_qty -= take
+                if lot_qty <= 0:
+                    queue.pop(0)
+                else:
+                    queue[0][0] = lot_qty
+                if buy_time is None:
+                    buy_time = (lot_dt, lot_time)
+            sell_dt = _parse_entry_time(entry.get("Time"))
+            hold_days = ""
+            if buy_time and buy_time[0] and sell_dt:
+                hold_days = (sell_dt.date() - buy_time[0].date()).days
+            if matched_qty > 0:
+                buy_rate = cost_sum / matched_qty
+                # Realized on the matched part; pro-rate if partially matched.
+                realized = (price - buy_rate) * matched_qty
+                matched_label = "✓ matched" if remaining == 0 else "⚠ partial"
+            else:
+                buy_rate, realized, matched_label = None, 0.0, "⚠ no matching Buy"
+            rows.append({
+                "Date": entry.get("Time", ""),
+                "Company": entry.get("Company") or ticker,
+                "Ticker": ticker,
+                "Qty": qty,
+                "Buy rate (₹)": round(buy_rate, 2) if buy_rate is not None else None,
+                "Buy date": buy_time[1] if buy_time else "—",
+                "Sell rate (₹)": price,
+                "Realized P&L (₹)": round(realized, 2),
+                "P&L %": round((price - buy_rate) / buy_rate * 100, 2) if buy_rate else None,
+                "Hold (days)": hold_days,
+                "Status": matched_label,
+            })
+    rows.reverse()  # newest first
+    return rows
 
 
 def _close_position(ticker, price):
@@ -2730,8 +2823,31 @@ def render_portfolio():
         st.warning(holdings_df.attrs["quote_warning"])
     if not holdings_df.empty:
         st.caption("Portfolio values refresh every 60 seconds while this page is open.")
+    def _pos_green(v):
+        try:
+            num = float(v)
+        except (TypeError, ValueError):
+            return ""
+        if pd.isna(num):
+            return ""
+        color = "#15803d" if num >= 0 else "#b91c1c"
+        return f"color: {color}; font-weight: 600"
+
+    # Metrics row is ALWAYS shown (even when every position is sold) so
+    # Realized P&L never disappears after selling the last holding.
+    _ledger_rows = _sell_ledger_rows()
+    _ledger_realized = sum(r["Realized P&L (₹)"] for r in _ledger_rows)
+    _shown_realized = float(st.session_state.get("realized_pnl", 0.0) or 0.0)
+    if abs(_shown_realized) < 0.005 and _ledger_realized:
+        _shown_realized = _ledger_realized
+    _disp_col1, _disp_col2, _disp_col3 = st.columns(3)
+    _disp_col1.metric("Realized P&L (booked)", f"₹{_shown_realized:+,.2f}",
+                      f"{len(_ledger_rows)} sell(s) recorded")
+    _disp_col2.metric("Sells recorded", str(len(_ledger_rows)))
+    _disp_col3.metric("Open positions", str(len(st.session_state.custom_holdings)))
     if holdings_df.empty:
-        st.info("Search for a stock above and record a Buy to start tracking your portfolio.")
+        st.info("Abhi koi open position nahi hai. Search karke Buy record karein — "
+                "aur jo pehle sell kiya hai, woh neeche Sell History mein dikhega.")
     else:
         priced = holdings_df.dropna(subset=["Market value"])
         total_value = priced["Market value"].sum()
@@ -2799,8 +2915,35 @@ def render_portfolio():
         # vanish on the next fragment rerun ("Close button not working").
         # Only the panel's own Close button (or a successful save/delete)
         # closes it now.
+    # ---- Sell History: har sell ka record (date/qty/rate/P&L/hold) ----
+    # User asked for this explicitly: after selling, which stock was sold at
+    # what rate/date and how much P&L was booked must stay visible so the
+    # trading style can be tracked.
+    st.markdown("#### 💰 Sell History — booked trades (P&L track karne ke liye)")
+    if _ledger_rows:
+        _ledger_df = pd.DataFrame(_ledger_rows)
+        st.dataframe(
+            _ledger_df.style.format({
+                "Buy rate (₹)": "₹{:,.2f}", "Sell rate (₹)": "₹{:,.2f}",
+                "Realized P&L (₹)": "{:+,.2f}", "P&L %": "{:+.1f}%",
+                "Qty": "{:,.0f}",
+            }, na_rep="—").map(_pos_green, subset=["Realized P&L (₹)", "P&L %"]),
+            width="stretch", hide_index=True,
+            alt="Sell ledger with buy rate, sell rate, date and realized P&L",
+        )
+        st.caption(
+            f"Total booked (Realized): ₹{_ledger_realized:+,.2f} · "
+            f"{len(_ledger_rows)} sell(s). "
+            "⚠ 'no matching Buy' wali rows woh hain jinke Buy entry ko baad mein "
+            "Sell mein flip kiya gaya tha — unka P&L tabhi book hoga jab matching "
+            "Buy entry wapas add hogi (ya Close-position flow se sell karein)."
+        )
+    else:
+        st.info("Abhi tak koi Sell record nahi hai. Jab bhi koi stock bechenge "
+                "(main trade form ya editor ka 'Close position'), woh yahan "
+                "date, qty, rate aur realized P&L ke saath dikhega.")
     if st.session_state.trade_history:
-        with st.expander("Recent portfolio entries"):
+        with st.expander("Recent portfolio entries (sab Buy/Sell)"):
             st.dataframe(
                 pd.DataFrame(st.session_state.trade_history),
                 width="stretch",
