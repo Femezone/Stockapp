@@ -1894,6 +1894,49 @@ def _render_portfolio_ticker_editor():
         st.caption(f"{_tick} ki koi entry nahi mili.")
         return
     st.markdown(f"##### Edit entries — {_tick}")
+    # Missing-Buy repair: agar is ticker ki koi Sell bina matching Buy ke hai
+    # (purana Buy entry Sell mein flip ho gaya tha), toh yahan us Buy ko wapas
+    # add kiya ja sakta hai taaki Sell ledger mein buy rate/P&L match ho.
+    _sell_times = [_parse_entry_time(e.get("Time")) for _, e in _entries
+                   if e.get("Side") == "Sell"]
+    _buy_times = [_parse_entry_time(e.get("Time")) for _, e in _entries
+                  if e.get("Side") == "Buy"]
+    _sell_times = [t for t in _sell_times if t is not None]
+    _buy_times = [t for t in _buy_times if t is not None]
+    _has_orphan_sell = bool(_sell_times) and not any(
+        b <= min(_sell_times) for b in _buy_times)
+    if _has_orphan_sell:
+        with st.container(border=True):
+            st.markdown(
+                f"**⚠ {_tick} ki Sell entry ka matching Buy nahi mila.** "
+                "Agar aapne pehle Buy kiya tha, toh neeche uski detail daal dein — "
+                "Sell ledger mein buy rate aur P&L apne aap match ho jayega."
+            )
+            with st.form(f"pf_addbuy_{_tick}"):
+                _ab1, _ab2, _ab3, _ab4 = st.columns(4)
+                _ab_qty = _ab1.number_input("Buy qty", min_value=1, max_value=100000,
+                    value=1, step=1, key=f"pf_addbuy_qty_{_tick}")
+                _ab_price = _ab2.number_input("Buy rate (₹)", min_value=0.01, step=0.05,
+                    value=100.0, key=f"pf_addbuy_price_{_tick}")
+                _ab_date = _ab3.date_input("Buy date", value=datetime.now().date(),
+                    key=f"pf_addbuy_date_{_tick}")
+                _ab_time = _ab4.text_input("Buy time (HH:MM)", value="11:29",
+                    key=f"pf_addbuy_time_{_tick}")
+                _ab_saved = st.form_submit_button("Add matching Buy", type="primary")
+            if _ab_saved:
+                _ab_time_clean = _ab_time.strip() or "10:00"
+                _ab_when = f"{_ab_date.strftime('%Y-%m-%d')} {_ab_time_clean}"[:16]
+                if len(_ab_when) == 13:  # "HH" only -> ":00"
+                    _ab_when += ":00"
+                elif len(_ab_when) == 16 and _ab_when[13] != ":":
+                    _ab_when = f"{_ab_date.strftime('%Y-%m-%d')} 10:00"
+                _ok2, _msg2 = _add_matching_buy(_tick, _ab_qty, _ab_price, _ab_when,
+                                                company=_entries[0][1].get("Company", ""))
+                if _ok2:
+                    st.success(_msg2)
+                    st.rerun(scope="app")
+                else:
+                    st.error(_msg2)
     # Close position: appends a fresh Sell for the FULL current holding at a
     # price the user confirms (default = avg cost). Mutating an old Buy entry
     # into a Sell breaks the chronological rebuild, hence this separate path.
@@ -1931,6 +1974,10 @@ def _render_portfolio_ticker_editor():
                 if st.button("Close", key=f"pf_close_{_idx}_{_tick}", width="stretch"):
                     st.session_state.pf_edit_ticker = None
                     st.rerun(scope="app")
+            # Date/time bhi edit ho sakta hai (galat sell date sudharne ke liye)
+            _edt = _parse_entry_time(_entry.get("Time"))
+            _edate = _edt.date() if _edt else datetime.now().date()
+            _ehour, _emin = (_edt.hour, _edt.minute) if _edt else (10, 0)
             with st.form(f"pf_edit_form_{_idx}"):
                 _ec1, _ec2, _ec3, _ec4 = st.columns(4)
                 _nside = _ec1.selectbox("Action", ["Buy", "Sell"],
@@ -1941,11 +1988,25 @@ def _render_portfolio_ticker_editor():
                     value=float(_entry.get("Price") or 0.01), key=f"pfe_price_{_idx}")
                 _ncomp = _ec4.text_input("Company", value=str(_entry.get("Company", "")),
                     key=f"pfe_comp_{_idx}")
+                _dc1, _dc2, _dc3 = st.columns([1.4, 1, 1])
+                _ndate = _dc1.date_input("Date", value=_edate, key=f"pfe_date_{_idx}")
+                _nhour = _dc2.number_input("Hour (IST)", min_value=0, max_value=23,
+                    value=_ehour, step=1, key=f"pfe_hour_{_idx}")
+                _nmin = _dc3.number_input("Minute", min_value=0, max_value=59,
+                    value=_emin, step=1, key=f"pfe_min_{_idx}")
                 _saved = st.form_submit_button("Save", type="primary")
             if _saved:
                 _old_entry = dict(_hist[_idx])
+                _new_time = f"{_ndate.strftime('%Y-%m-%d')} {int(_nhour):02d}:{int(_nmin):02d}"
                 _hist[_idx] = {**_entry, "Side": _nside, "Quantity": int(_nqty),
-                               "Price": float(_nprice), "Company": _ncomp.strip()}
+                               "Price": float(_nprice), "Company": _ncomp.strip(),
+                               "Time": _new_time}
+                # Re-sort newest-first by Time so chronological replay stays
+                # correct after a date edit. _idx changes after sort, so
+                # delete-confirm shows the same entry via pf_del_pending idx
+                # only within this run (rerun on save anyway).
+                _hist.sort(key=lambda e: _parse_entry_time(e.get("Time")) or datetime.min,
+                           reverse=True)
                 _holdings, _realized, _error = _recompute_portfolio_from_history()
                 if _error:
                     # Roll back: never leave a broken entry in the history.
@@ -2730,7 +2791,8 @@ def _sell_ledger_rows():
     history = st.session_state.get("trade_history") or []
     lots = {}  # ticker -> list of [qty_left, price, time_dt, time_str]
     rows = []
-    for entry in reversed(history):  # chronological replay
+    for _pos, entry in enumerate(reversed(history)):  # chronological replay
+        _hist_idx = len(history) - 1 - _pos  # index in newest-first trade_history
         ticker = entry.get("Ticker", "")
         side = entry.get("Side", "")
         try:
@@ -2779,6 +2841,7 @@ def _sell_ledger_rows():
                 "P&L %": round((price - buy_rate) / buy_rate * 100, 2) if buy_rate else None,
                 "Hold (days)": hold_days,
                 "Status": matched_label,
+                "History Index": _hist_idx,
             })
     rows.reverse()  # newest first
     return rows
@@ -2814,6 +2877,46 @@ def _close_position(ticker, price):
         print(f"Stock profile save error: {type(exc).__name__}")
         return False, "Closed in this session, but could not be saved. Please retry."
     return True, f"Closed {qty} × {ticker} @ ₹{float(price):,.2f} (realized ₹{realized:+,.2f})."
+
+
+def _add_matching_buy(ticker, qty, price, date_str, company=""):
+    """Insert a missing Buy entry into trade_history (chronological slot
+    before its Sell) so an orphaned Sell gets matched in the ledger/rebuild.
+    Returns (ok, message)."""
+    hist = st.session_state.trade_history
+    buy_dt = _parse_entry_time(date_str)
+    if buy_dt is None:
+        return False, "Date format galat hai — YYYY-MM-DD HH:MM use karein."
+    if int(qty) <= 0 or float(price) <= 0:
+        return False, "Quantity aur price dono 0 se zyada hone chahiye."
+    new_entry = {
+        "Time": date_str, "Side": "Buy", "Ticker": ticker,
+        "Quantity": int(qty), "Price": float(price),
+        "Realized P&L": 0.0, "Company": company or ticker,
+    }
+    # Find the earliest Sell of this ticker at/after the buy date; insert the
+    # Buy just older than it (history is newest-first).
+    insert_at = len(hist)
+    for i, e in enumerate(hist):
+        if e.get("Ticker") == ticker and e.get("Side") == "Sell":
+            sell_dt = _parse_entry_time(e.get("Time"))
+            if sell_dt is not None and buy_dt <= sell_dt:
+                insert_at = i + 1
+                break
+    hist.insert(insert_at, new_entry)
+    holdings, realized, error = _recompute_portfolio_from_history()
+    if error:
+        del hist[insert_at]
+        return False, error + " Buy entry add nahi hui."
+    st.session_state.custom_holdings = holdings
+    st.session_state.realized_pnl = realized
+    try:
+        persist_stock_profile()
+    except (sqlite3.Error, OSError) as exc:
+        print(f"Stock profile save error: {type(exc).__name__}")
+        return False, "Buy add ho gaya is session mein, lekin save fail — dobara Save karein."
+    return True, (f"Buy add ho gaya: {int(qty)} × {ticker} @ ₹{float(price):,.2f} on {date_str}. "
+                  f"Ab Sell ledger mein matching Buy rate/P&L dikhega.")
 
 
 @st.fragment(run_every="300s")
@@ -2922,15 +3025,27 @@ def render_portfolio():
     st.markdown("#### 💰 Sell History — booked trades (P&L track karne ke liye)")
     if _ledger_rows:
         _ledger_df = pd.DataFrame(_ledger_rows)
-        st.dataframe(
+        _ledger_df["Edit"] = "✏️ Edit"
+        _ledger_event = st.dataframe(
             _ledger_df.style.format({
                 "Buy rate (₹)": "₹{:,.2f}", "Sell rate (₹)": "₹{:,.2f}",
                 "Realized P&L (₹)": "{:+,.2f}", "P&L %": "{:+.1f}%",
                 "Qty": "{:,.0f}",
             }, na_rep="—").map(_pos_green, subset=["Realized P&L (₹)", "P&L %"]),
             width="stretch", hide_index=True,
+            column_config={"Edit": st.column_config.ButtonColumn("Edit", width="small")},
+            on_select="rerun", selection_mode="single-row", key="pf_sell_table",
             alt="Sell ledger with buy rate, sell rate, date and realized P&L",
         )
+        _sell_sel = _ledger_event.get("selection", {}).get("rows") if _ledger_event else None
+        if _sell_sel:
+            _sel_tick2 = _ledger_df.iloc[int(_sell_sel[0])]["Ticker"]
+            if st.session_state.get("pf_edit_ticker") != _sel_tick2:
+                st.session_state.pf_edit_ticker = _sel_tick2
+                st.session_state.pf_del_pending = None
+                st.rerun(scope="app")
+        st.caption("✏️ Edit dabane se us sold stock ki saari entries (Buy + Sell) editor mein khulengi — "
+                   "galat sell rate/date wahin se sudharein.")
         st.caption(
             f"Total booked (Realized): ₹{_ledger_realized:+,.2f} · "
             f"{len(_ledger_rows)} sell(s). "

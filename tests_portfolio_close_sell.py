@@ -51,7 +51,8 @@ def _env(holdings=None, history=None):
         trade_history=list(history or []), realized_pnl=0.0)})()
     g["persist_stock_profile"] = lambda: None
     for fname in ("apply_portfolio_trade", "_recompute_portfolio_from_history",
-                  "_close_position", "_parse_entry_time", "_sell_ledger_rows"):
+                  "_close_position", "_parse_entry_time", "_sell_ledger_rows",
+                  "_add_matching_buy"):
         exec(compile(ast.Module(body=[_load(fname)], type_ignores=[]),
                      "<stockapp>", "exec"), g)
     return g
@@ -208,3 +209,30 @@ class SourceGuardsTests2(unittest.TestCase):
         self.assertIn("Sell History", SRC)
         self.assertIn("_sell_ledger_rows()", SRC)
         self.assertIn("Realized P&L (booked)", SRC)
+
+
+
+class AddMatchingBuyTests(unittest.TestCase):
+    def test_add_buy_repairs_orphan_sell_ledger(self):
+        hist = [dict(buy("SANSERA.NS", 1, 5332.20), Side="Sell")]
+        g = _env(history=hist)
+        ok, msg = g["_add_matching_buy"]("SANSERA.NS", 1, 4986.20,
+                                         "2026-12-10 11:29", company="Sansera")
+        self.assertTrue(ok, msg)
+        rows = g["_sell_ledger_rows"]()
+        self.assertEqual(rows[0]["Status"], "✓ matched")
+        self.assertEqual(rows[0]["Buy rate (₹)"], 4986.20)
+        self.assertAlmostEqual(rows[0]["Realized P&L (₹)"], 346.0, places=2)
+
+    def test_sell_row_has_history_index_for_edit(self):
+        hist = [{"Time": "2026-12-14 15:25", "Side": "Sell", "Ticker": "SANSERA.NS",
+                 "Quantity": 1, "Price": 5371.0, "Company": "Sansera"},
+                buy("SANSERA.NS", 1, 4986.20)]
+        g = _env(history=hist)
+        rows = g["_sell_ledger_rows"]()
+        self.assertEqual(rows[0]["History Index"], 0)
+
+    def test_source_has_edit_and_date_controls(self):
+        self.assertIn("pf_sell_table", SRC)
+        self.assertIn("Add matching Buy", SRC)
+        self.assertIn("pfe_date_", SRC)
