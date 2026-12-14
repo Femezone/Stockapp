@@ -2223,36 +2223,64 @@ if selected and selected_section == "Portfolio":
                     type="primary",
                     width="stretch",
                 )
+            # ✕ tab-band button: bina trade kiye selected-stock card band karo
+            if st.button("✕ Close tab", key=f"trade_close_{ticker}"):
+                st.session_state.selected_stock = None
+                st.session_state.stock_search_results = []
+                st.session_state.pop("stock_search_result", None)
+                st.rerun(scope="app")
             if trade_submitted:
-                updated, realized, error = apply_portfolio_trade(
-                    st.session_state.custom_holdings,
-                    ticker,
-                    selected["name"],
-                    int(quantity),
-                    float(trade_price),
-                    side,
-                )
-                if error:
-                    st.error(error)
+                _now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+                _sig = (ticker, side, int(quantity), round(float(trade_price), 2), _now_str)
+                _last_sig = st.session_state.get("_last_trade_sig")
+                if _last_sig == _sig:
+                    # Double-click / double-submit within the same minute:
+                    # tab pehle hi band ho chuka hota hai, yeh safety net hai
+                    # taaki dusri duplicate entry na bane.
+                    st.warning("Yeh trade abhi-abhi record ho chuki hai — duplicate entry rok di gayi.")
                 else:
-                    st.session_state.custom_holdings = updated
-                    st.session_state.realized_pnl += realized
-                    st.session_state.trade_history.insert(0, {
-                        "Time": datetime.now().strftime("%Y-%m-%d %H:%M"),
-                        "Side": side,
-                        "Ticker": ticker,
-                        "Quantity": int(quantity),
-                        "Price": float(trade_price),
-                        "Realized P&L": realized,
-                        "Company": selected.get("name", ticker),
-                    })
-                    try:
-                        persist_stock_profile()
-                    except (sqlite3.Error, OSError) as exc:
-                        print(f"Stock profile save error: {type(exc).__name__}")
-                        st.error("Transaction recorded for this session, but could not be saved to your account.")
+                    updated, realized, error = apply_portfolio_trade(
+                        st.session_state.custom_holdings,
+                        ticker,
+                        selected["name"],
+                        int(quantity),
+                        float(trade_price),
+                        side,
+                    )
+                    if error:
+                        st.error(error)
                     else:
-                        st.rerun()
+                        st.session_state.custom_holdings = updated
+                        st.session_state.realized_pnl += realized
+                        st.session_state.trade_history.insert(0, {
+                            "Time": _now_str,
+                            "Side": side,
+                            "Ticker": ticker,
+                            "Quantity": int(quantity),
+                            "Price": float(trade_price),
+                            "Realized P&L": realized,
+                            "Company": selected.get("name", ticker),
+                        })
+                        st.session_state["_last_trade_sig"] = _sig
+                        try:
+                            persist_stock_profile()
+                        except (sqlite3.Error, OSError) as exc:
+                            print(f"Stock profile save error: {type(exc).__name__}")
+                            st.error("Transaction recorded for this session, but could not be saved to your account.")
+                        else:
+                            # ✅ Save confirm + tab auto-close: user ko turant
+                            # pata chalega trade save hui, aur dobara click
+                            # karke double entry nahi banegi. Naya stock
+                            # click/search karne par nayi tab khulegi.
+                            st.session_state["_trade_flash"] = (
+                                f"✅ {side} record ho gaya: {int(quantity)} × {ticker} "
+                                f"@ ₹{float(trade_price):,.2f}"
+                                + (f" · Realized ₹{realized:+,.2f}" if side == "Sell" else "")
+                            )
+                            st.session_state.selected_stock = None
+                            st.session_state.stock_search_results = []
+                            st.session_state.pop("stock_search_result", None)
+                            st.rerun(scope="app")
         else:
             st.warning(
                 "No market quote is available for this stock right now. "
@@ -3070,6 +3098,9 @@ def render_portfolio():
 
 if selected_section == "Portfolio":
     st.subheader("Your portfolio")
+    _flash = st.session_state.pop("_trade_flash", None)
+    if _flash:
+        st.success(_flash)
     render_portfolio()
     _render_portfolio_ticker_editor()
 

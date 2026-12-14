@@ -235,4 +235,28 @@ class AddMatchingBuyTests(unittest.TestCase):
     def test_source_has_edit_and_date_controls(self):
         self.assertIn("pf_sell_table", SRC)
         self.assertIn("Add matching Buy", SRC)
+
+
+class AutoCloseTabTests(unittest.TestCase):
+    """User concern: after recording Buy/Sell the selected-stock tab stayed
+    open, causing confusion (saved or not?) and double entries on repeated
+    clicks. Expected: successful save auto-closes the tab, shows a flash,
+    and a same-signature resubmit is blocked."""
+
+    def test_success_path_closes_tab_and_flashes(self):
+        self.assertIn('st.session_state.selected_stock = None', SRC)
+        self.assertIn('st.session_state.stock_search_results = []', SRC)
+        self.assertIn('st.session_state["_trade_flash"]', SRC)
+
+    def test_flash_banner_rendered_on_portfolio(self):
+        self.assertIn('st.session_state.pop("_trade_flash", None)', SRC)
+        self.assertIn("st.success(_flash)", SRC)
+
+    def test_double_submit_guard_present(self):
+        self.assertIn("_last_trade_sig", SRC)
+        self.assertIn("duplicate entry rok di gayi", SRC)
+
+    def test_manual_close_tab_button_present(self):
+        self.assertIn("✕ Close tab", SRC)
+
         self.assertIn("pfe_date_", SRC)
