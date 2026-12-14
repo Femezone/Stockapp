@@ -2862,11 +2862,13 @@ def _sell_ledger_rows():
                 "Company": entry.get("Company") or ticker,
                 "Ticker": ticker,
                 "Qty": qty,
-                "Buy rate (₹)": round(buy_rate, 2) if buy_rate is not None else None,
+                # np.nan (not None) so the inline editor shows a clean blank,
+                # never the literal text "None".
+                "Buy rate (₹)": round(buy_rate, 2) if buy_rate is not None else np.nan,
                 "Buy date": buy_time[1] if buy_time else "—",
                 "Sell rate (₹)": price,
                 "Realized P&L (₹)": round(realized, 2),
-                "P&L %": round((price - buy_rate) / buy_rate * 100, 2) if buy_rate else None,
+                "P&L %": round((price - buy_rate) / buy_rate * 100, 2) if buy_rate else np.nan,
                 "Hold (days)": hold_days,
                 "Status": matched_label,
                 "History Index": _hist_idx,
@@ -3152,11 +3154,10 @@ def render_portfolio():
         )
         # Purana neeche-wala ticker editor is flow se kabhi na khule
         st.session_state.pf_edit_ticker = None
-        _sb1, _sb2, _sb3 = st.columns([1.2, 1, 2.4])
-        _sell_save = _sb1.button("💾 Save edits", type="primary", width="stretch",
+        _sb1, _sb2, _sb3 = st.columns([1.1, 0.9, 4.2])
+        _sell_save = _sb1.button("💾 Save edits", type="primary",
                                  key="pf_sell_save_btn")
-        _sell_cancel = _sb2.button("Cancel edits", width="stretch",
-                                   key="pf_sell_cancel_btn")
+        _sell_cancel = _sb2.button("Cancel", key="pf_sell_cancel_btn")
         if _sell_cancel:
             st.session_state.pop("pf_sell_editor", None)
             st.rerun(scope="app")
@@ -3183,16 +3184,15 @@ def render_portfolio():
             st.session_state.pop("pf_sell_editor", None)
             st.session_state["_trade_flash"] = _msg4 if _ok4 else f"⚠ {_msg4}"
             st.rerun(scope="app")
-        st.caption("✏️ **Usi table mein edit karein** — kisi bhi cell (Date / Company / Qty / Sell rate) par "
-                   "hover/click karein, pencil aayega, wahi type karke badlein. Phir table ke neeche hi "
-                   "**💾 Save edits** dabayein. Koi alag form/table/popup nahi khulta. "
-                   "Buy rate / P&L / Hold auto-compute hote hain isliye read-only hain.")
         st.caption(
-            f"Total booked (Realized): ₹{_ledger_realized:+,.2f} · "
-            f"{len(_ledger_rows)} sell(s). "
-            "⚠ 'no matching Buy' wali rows woh hain jinke Buy entry ko baad mein "
-            "Sell mein flip kiya gaya tha — unka P&L tabhi book hoga jab matching "
-            "Buy entry wapas add hogi (ya Close-position flow se sell karein)."
+            "✏️ Cell par click karke wahi edit karein (Date / Company / Qty / Sell rate), "
+            "phir **💾 Save edits**. Buy rate / P&L / Hold auto-compute hote hain."
+        )
+        st.caption(
+            f"Total booked: **₹{_ledger_realized:+,.2f}** · {len(_ledger_rows)} sell(s)"
+            + (" · ⚠ 'no matching Buy' wali row ka Buy entry flip ho gaya tha — "
+               "holdings Edit se matching Buy add karne par P&L match ho jayega."
+               if any(r.get("Status") == "⚠ no matching Buy" for r in _ledger_rows) else "")
         )
     else:
         st.info("Abhi tak koi Sell record nahi hai. Jab bhi koi stock bechenge "

@@ -45,7 +45,8 @@ class _FakeState(dict):
 
 
 def _env(holdings=None, history=None):
-    g = {"sqlite3": sqlite3, "datetime": datetime}
+    import numpy as _np
+    g = {"sqlite3": sqlite3, "datetime": datetime, "np": _np}
     g["st"] = type("S", (), {"session_state": _FakeState(
         custom_holdings=list(holdings or []),
         trade_history=list(history or []), realized_pnl=0.0)})()
@@ -173,7 +174,8 @@ class SellLedgerTests(unittest.TestCase):
         g = _env(history=hist)
         rows = g["_sell_ledger_rows"]()
         self.assertEqual(rows[0]["Status"], "⚠ no matching Buy")
-        self.assertIsNone(rows[0]["Buy rate (₹)"])
+        import numpy as _np
+        self.assertTrue(_np.isnan(rows[0]["Buy rate (₹)"]))  # blank, never "None" text
 
     def test_partial_sell_matches_part_you_bought(self):
         hist = [
