@@ -3149,10 +3149,19 @@ def render_portfolio():
             alt="Sell ledger with buy rate, sell rate, date and realized P&L",
         )
         _sell_sel = _ledger_event.get("selection", {}).get("rows") if _ledger_event else None
-        if _sell_sel:
-            _clicked = int(_sell_sel[0])
+        _sel_now = int(_sell_sel[0]) if _sell_sel else None
+        _sel_prev = st.session_state.get("pf_sell_sel_prev")
+        # ⚠️ ButtonColumn selection PERSIST karta hai: rerun ke baad bhi wahi
+        # row selected rehta hai. Sirf tabhi act karo jab selection WAAQAI
+        # badla ho (nayi click) — warna har rerun par purani click ko dobara
+        # "Save" samajh kar edit-mode turant band ho jata tha ("not working").
+        _is_new_click = _sel_now is not None and _sel_now != _sel_prev
+        st.session_state["pf_sell_sel_prev"] = _sel_now
+        if _is_new_click:
+            _clicked = _sel_now
             # Purana neeche-wala bada editor kabhi na khule is flow se
             st.session_state.pf_edit_ticker = None
+            st.session_state.pop("pf_sell_table", None)  # clear stuck selection
             if _editing_pos is not None and int(_editing_pos) == _clicked:
                 # 💾 Save dab gaya (wahi row pehle se edit-mode mein thi)
                 _erow = _ledger_df.iloc[_clicked]
@@ -3166,6 +3175,7 @@ def render_portfolio():
                     st.session_state.get(f"pfr_comp_{_ehist_idx}", str(_eentry.get("Company", ""))),
                 )
                 st.session_state.pf_sell_edit_pos = None
+                st.session_state["pf_sell_sel_prev"] = None
                 st.session_state["_trade_flash"] = _msg5 if _ok5 else f"⚠ {_msg5}"
                 st.rerun(scope="app")
             else:

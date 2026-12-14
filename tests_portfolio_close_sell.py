@@ -337,3 +337,10 @@ class InlineGridTests(unittest.TestCase):
         self.assertNotIn("pf_sell_inline_", SRC)
         self.assertNotIn("💾 Save table edits", SRC)
         self.assertIn("pfe_date_", SRC)  # holdings editor date fields kept
+
+
+    def test_selection_change_guard_present(self):
+        # ButtonColumn selection persists across reruns; without this guard
+        # the row-level edit mode closed instantly ("it's not working").
+        self.assertIn("pf_sell_sel_prev", SRC)
+        self.assertIn("_is_new_click", SRC)
