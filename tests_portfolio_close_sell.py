@@ -52,7 +52,7 @@ def _env(holdings=None, history=None):
     g["persist_stock_profile"] = lambda: None
     for fname in ("apply_portfolio_trade", "_recompute_portfolio_from_history",
                   "_close_position", "_parse_entry_time", "_sell_ledger_rows",
-                  "_add_matching_buy", "_apply_sell_edit"):
+                  "_add_matching_buy", "_apply_sell_edit", "_apply_sell_edits"):
         exec(compile(ast.Module(body=[_load(fname)], type_ignores=[]),
                      "<stockapp>", "exec"), g)
     return g
@@ -233,7 +233,7 @@ class AddMatchingBuyTests(unittest.TestCase):
         self.assertEqual(rows[0]["History Index"], 0)
 
     def test_source_has_edit_and_date_controls(self):
-        self.assertIn("pf_sell_table", SRC)
+        self.assertIn("pf_sell_editor", SRC)
         self.assertIn("Add matching Buy", SRC)
 
 
@@ -287,12 +287,53 @@ class InlineSellEditTests(unittest.TestCase):
         ok, _ = g["_apply_sell_edit"](0, 1, 130.0, "14-12-2026", "X")
         self.assertFalse(ok)
 
-    def test_source_uses_inline_form_not_bottom_editor(self):
-        self.assertIn("pf_sell_inline_", SRC)
-        self.assertIn("💾 Save row", SRC)
-        self.assertIn("pf_sell_edit_idx", SRC)
-        # Sell selection must NOT open the bottom ticker editor anymore
-        self.assertIn("st.session_state.pf_edit_ticker = None", SRC)
 
 
-        self.assertIn("pfe_date_", SRC)
+class InlineGridTests(unittest.TestCase):
+    def test_batch_edits_apply_all_and_rebuild(self):
+        hist = [
+            {"Time": "2026-12-14 15:25", "Side": "Sell", "Ticker": "SANSERA.NS",
+             "Quantity": 1, "Price": 5371.0, "Company": "Sansera"},
+            buy("SANSERA.NS", 1, 4986.20),
+        ]
+        g = _env(history=hist)
+        ok, msg = g["_apply_sell_edits"]([
+            {"hist_idx": 0, "qty": 1, "price": 5500.0,
+             "when": "2026-12-14 15:25", "company": "Sansera"},
+        ])
+        self.assertTrue(ok, msg)
+        rows = g["_sell_ledger_rows"]()
+        self.assertAlmostEqual(rows[0]["Realized P&L (₹)"], 513.80, places=2)
+
+    def test_batch_edit_is_all_or_nothing_on_bad_date(self):
+        hist = [
+            {"Time": "2026-12-14 15:25", "Side": "Sell", "Ticker": "X.NS",
+             "Quantity": 1, "Price": 120.0, "Company": "X"},
+            {"Time": "2026-12-12 10:00", "Side": "Sell", "Ticker": "Y.NS",
+             "Quantity": 2, "Price": 50.0, "Company": "Y"},
+            buy("X.NS", 1, 100.0),
+            buy("Y.NS", 2, 40.0),
+        ]
+        g = _env(history=hist)
+        ok, _ = g["_apply_sell_edits"]([
+            {"hist_idx": 0, "qty": 1, "price": 130.0,
+             "when": "2026-12-14 15:25", "company": "X"},
+            {"hist_idx": 1, "qty": 2, "price": 55.0,
+             "when": "bad-date", "company": "Y"},
+        ])
+        self.assertFalse(ok)
+        # nothing was mutated
+        self.assertEqual(g["st"].session_state["trade_history"][0]["Price"], 120.0)
+
+    def test_source_uses_data_editor_inline_grid(self):
+        self.assertIn("st.data_editor(", SRC)
+        self.assertIn("pf_sell_editor", SRC)
+        self.assertIn("💾 Save table edits", SRC)
+        self.assertIn('"History Index": None', SRC)  # hidden internal col
+        # old separate form is gone
+        self.assertNotIn("pf_sell_inline_", SRC)
+
+    def test_source_no_separate_inline_form_any_more(self):
+        self.assertNotIn("pf_sell_inline_", SRC)
+        self.assertNotIn("💾 Save row", SRC)
+        self.assertIn("pfe_date_", SRC)  # holdings editor date fields kept
