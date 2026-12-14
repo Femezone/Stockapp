@@ -174,7 +174,8 @@ class SellLedgerTests(unittest.TestCase):
         g = _env(history=hist)
         rows = g["_sell_ledger_rows"]()
         self.assertEqual(rows[0]["Status"], "⚠ no matching Buy")
-        self.assertEqual(rows[0]["Buy rate (₹)"], "—")  # clean dash, never "None" text
+        import math
+        self.assertTrue(math.isnan(rows[0]["Buy rate (₹)"]))  # renders as —, never "None"
 
     def test_partial_sell_matches_part_you_bought(self):
         hist = [

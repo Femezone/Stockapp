@@ -2818,6 +2818,7 @@ def _sell_ledger_rows():
     Unmatched sells (flipped entries / opening shorts) are flagged."""
     history = st.session_state.get("trade_history") or []
     lots = {}  # ticker -> list of [qty_left, price, time_dt, time_str]
+    _consumed_buys = set()  # history indices consumed by the later-buy fallback
     rows = []
     for _pos, entry in enumerate(reversed(history)):  # chronological replay
         _hist_idx = len(history) - 1 - _pos  # index in newest-first trade_history
@@ -2847,8 +2848,36 @@ def _sell_ledger_rows():
                 if buy_time is None:
                     buy_time = (lot_dt, lot_time)
             sell_dt = _parse_entry_time(entry.get("Time"))
+            if matched_qty == 0 and sell_dt is not None:
+                # Fallback (user repair case): the matching Buy sits AFTER
+                # the sell in chronological replay (added later via Add
+                # Matching Buy with a recent date). It is not in the queue
+                # yet at this point, so scan the full history for the
+                # nearest later Buy lot of this ticker and match against it
+                # (marked consumed locally so it is never double-counted).
+                _best = None
+                for _hi, _he in enumerate(history):
+                    if _he.get("Ticker") != ticker or _he.get("Side") != "Buy":
+                        continue
+                    if _hi in _consumed_buys:
+                        continue
+                    _bdt = _parse_entry_time(_he.get("Time"))
+                    if _bdt is None or _bdt < sell_dt:
+                        continue
+                    if _best is None or _bdt < _best[0]:
+                        _best = (_bdt, _hi)
+                if _best is not None:
+                    _he = history[_best[1]]
+                    take = min(qty, int(_he.get("Quantity") or 0))
+                    if take > 0:
+                        cost_sum += take * float(_he.get("Price") or 0)
+                        matched_qty += take
+                        remaining -= take
+                        _consumed_buys.add(_best[1])
+                        buy_time = (_best[0], _he.get("Time", ""))
             hold_days = ""
-            if buy_time and buy_time[0] and sell_dt:
+            if (buy_time and buy_time[0] and sell_dt
+                    and buy_time[0] <= sell_dt):
                 hold_days = (sell_dt.date() - buy_time[0].date()).days
             if matched_qty > 0:
                 buy_rate = cost_sum / matched_qty
@@ -2862,13 +2891,12 @@ def _sell_ledger_rows():
                 "Company": entry.get("Company") or ticker,
                 "Ticker": ticker,
                 "Qty": qty,
-                # Display string (never None/NaN): "₹4,986.20" or "—" so the
-                # editor grid shows a clean dash instead of "None".
-                "Buy rate (₹)": (round(buy_rate, 2) if buy_rate is not None else "—"),
+                # Numeric NaN (formatter renders it as "—"; never the text "None").
+                "Buy rate (₹)": (round(buy_rate, 2) if buy_rate is not None else np.nan),
                 "Buy date": buy_time[1] if buy_time else "—",
                 "Sell rate (₹)": price,
                 "Realized P&L (₹)": round(realized, 2),
-                "P&L %": (round((price - buy_rate) / buy_rate * 100, 2) if buy_rate else "—"),
+                "P&L %": (round((price - buy_rate) / buy_rate * 100, 2) if buy_rate else np.nan),
                 "Hold (days)": hold_days,
                 "Status": matched_label,
                 "History Index": _hist_idx,
@@ -3182,11 +3210,35 @@ def render_portfolio():
             st.caption("✏️ This row is now editable — change Date / Company / Qty / Sell rate here, then click **💾 Save row**.")
         else:
             _view_df[_act_col] = "✏️ Edit"
+            def _fmt_inr(x):
+                try:
+                    return f"₹{float(x):,.2f}"
+                except (TypeError, ValueError):
+                    return "—"
+
+            def _fmt_signed(x):
+                try:
+                    return f"{float(x):+,.2f}"
+                except (TypeError, ValueError):
+                    return "—"
+
+            def _fmt_pct(x):
+                try:
+                    return f"{float(x):+.1f}%"
+                except (TypeError, ValueError):
+                    return "—"
+
+            def _fmt_qty(x):
+                try:
+                    return f"{float(x):,.0f}"
+                except (TypeError, ValueError):
+                    return "—"
+
             _ledger_event = st.dataframe(
                 _view_df.style.format({
-                    "Buy rate (₹)": "₹{:,.2f}", "Sell rate (₹)": "₹{:,.2f}",
-                    "Realized P&L (₹)": "{:+,.2f}", "P&L %": "{:+.1f}%",
-                    "Qty": "{:,.0f}",
+                    "Buy rate (₹)": _fmt_inr, "Sell rate (₹)": _fmt_inr,
+                    "Realized P&L (₹)": _fmt_signed, "P&L %": _fmt_pct,
+                    "Qty": _fmt_qty,
                 }, na_rep="—").map(_pos_green, subset=["Realized P&L (₹)", "P&L %"]),
                 width="stretch", hide_index=True,
                 column_config={_act_col: st.column_config.ButtonColumn(_act_col, width="small")},
