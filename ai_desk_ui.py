@@ -492,7 +492,7 @@ def _render_alerts_panel() -> None:
                         st.error(res.get("error", "Delivery failed."))
 
             st.markdown("save")
-            st.caption("Token/ID har session me auto-load honge — dobara daalne ki zaroorat nahi.")
+            st.caption("Token/ID auto-load from saved settings in every session — no need to re-enter them.")
             if st.button(
                 "Save",
                 icon=":material/save:",
@@ -521,34 +521,34 @@ def _render_alerts_panel() -> None:
                 if _ok:
                     st.success("✅ Saved permanently.")
                 else:
-                    st.error(f"Save nahi hua: {_msg}")
+                    st.error(f"Could not save: {_msg}")
 
             st.markdown("#### 🚨 Market Shock Monitor (crash / surge alerts)")
             st.session_state.shock_monitor_enabled = st.toggle(
                 "Enable market shock alerts (NIFTY / SENSEX / BANK)",
                 value=bool(st.session_state.shock_monitor_enabled),
                 key="shock_monitor_toggle",
-                help="Jab koi index din me crash/spike threshold cross karega, turant Telegram/WhatsApp par alert jayega (cooldown ke saath).",
+                help="Alerts fire on Telegram/WhatsApp (with cooldown) when an index crosses the crash/spike threshold during the day.",
             )
             sh1, sh2 = st.columns(2)
             st.session_state.shock_crash_pct = float(sh1.number_input(
                 "Crash alert at (Day % ≤)", min_value=-5.0, max_value=-0.3,
                 value=float(st.session_state.shock_crash_pct), step=0.1,
                 key="shock_crash_pct_in",
-                help="Jaise -1.2 matlab index din me -1.2% ya usse zyada gire to CRASH alert.",
+                help="e.g. -1.2 means a CRASH alert when the index falls -1.2% or more in a day.",
             ))
             st.session_state.shock_spike_pct = float(sh2.number_input(
                 "Surge alert at (Day % ≥)", min_value=0.3, max_value=5.0,
                 value=float(st.session_state.shock_spike_pct), step=0.1,
                 key="shock_spike_pct_in",
-                help="Jaise +1.2 matlab index din me +1.2% ya usse zyada badhe to SURGE alert.",
+                help="e.g. +1.2 means a SURGE alert when the index rises +1.2% or more in a day.",
             ))
             st.session_state.shock_cooldown_mins = int(st.number_input(
                 "Shock alert cooldown (min)", min_value=5, max_value=240,
                 value=int(st.session_state.get("shock_cooldown_mins", st.session_state.alert_cooldown_mins)),
                 step=5, key="shock_cooldown_in",
             ))
-            st.caption("Monitor sirf page khula rehne par chalta hai.")
+            st.caption("The monitor runs only while this page/tab stays open.")
 
             st.markdown("#### 🌅 Pre-Market Briefing")
             st.session_state.premarket_briefing_enabled = st.toggle(
@@ -689,7 +689,7 @@ def _execute_three_agent_cycle(
                 persist_profile_fn=persist_profile_fn)
             if _added_shadow:
                 st.caption(f"Signal Tracker: {_added_shadow} new recommendation(s) recorded for accuracy testing.")
-        st.caption("♻️ Same inputs — pichla scan result reuse kiya (Gemini dobara nahi chalaya). Naya scan chahiye to params badlo ya 15 min wait karo.")
+        st.caption("♻️ Same inputs — reusing the previous scan result (Gemini was not re-run). Change parameters for a fresh scan, or wait 15 minutes.")
         return
     session = market_session_status()
     run_news = session["in_news_window"] or force_outside_hours
@@ -1007,7 +1007,7 @@ def render_ai_trading_desk(
             if kind == "CRASH":
                 st.error(
                     f"🔴 MARKET CRASH: {shock['index']} {shock['change_pct']:+.2f}% aaj — "
-                    "naya buy roko, holdings ke support/stop-loss check karo. Detail neeche alerts log me hai.",
+                    "pause fresh buys, check holdings support/stop-loss. Details are in the alerts log below.",
                     icon=":material/warning:",
                 )
             else:
@@ -1437,9 +1437,9 @@ def render_ai_trading_desk(
                     f"Target 1 (Intraday): ₹{_t1:,.2f} | Target 2 (Swing): ₹{_t2:,.2f}\n"
                     f"Risk:Reward: 1:{_rr2:.2f}"
                 )
-                st.markdown("##### 📋 Manual Trade Card (Zerodha me copy karke lagao)")
+                st.markdown("##### 📋 Manual Trade Card (copy into Zerodha)")
                 st.code(_card, language="text")
-                st.caption("Zerodha API connected nahi hai — ye card copy karke Kite app me manual order lagao.")
+                st.caption("Zerodha API is not connected — copy this card and place the order manually in the Kite app.")
 
             signal_col, ticket_col = st.columns([1.35, 1.0], gap="medium")
             with signal_col:
@@ -1632,14 +1632,14 @@ def render_ai_trading_desk(
         st.markdown("#### 📰 NewsNow — market-moving khabrein (live)")
         st.caption(
             "Fed, crude, war, trade deal, RBI, Japan/global jaisi badi khabrein aate hi "
-            "yahan dikhega aur (agar alerts ON hain to) WhatsApp/Telegram par "
-            "impact + action hint ke saath alert jayega."
+            "will appear here and (if alerts are ON) will also go to WhatsApp/Telegram "
+            "with impact and action hints."
         )
         st.session_state.newsnow_enabled = st.toggle(
             "Enable NewsNow alerts",
             value=bool(st.session_state.get("newsnow_enabled", True)),
             key="newsnow_toggle",
-            help="Har 5 minute nayi headlines check hongi; sirf market-moving topics par alert jayega.",
+            help="New headlines are checked every 5 minutes; alerts fire only for market-moving topics.",
         )
         _newsnow_col1, _newsnow_col2 = st.columns([3, 1], vertical_alignment="bottom")
         # LAZY: don't hit the RSS feed on every page render. Show the last
@@ -1675,9 +1675,9 @@ def render_ai_trading_desk(
                     + "</span>",
                     unsafe_allow_html=True,
                 )
-                st.caption(f"Asar: {_item.get('impact', '')} · Action: {_item.get('action', '')}")
+                st.caption(f"Impact: {_item.get('impact', '')} · Action: {_item.get('action', '')}")
         else:
-            st.info("Abhi koi market-moving headline nahi mili. Market hours me har 5 min me refresh hota hai.")
+            st.info("No market-moving headline found right now. Refreshes every 5 minutes during market hours.")
         st.divider()
 
         if st.session_state.ai_news_batch_rows:
@@ -1884,7 +1884,7 @@ def render_settings_page() -> None:
     _ensure_desk_state()
     st.subheader("⚙️ Settings & Connections")
     st.caption(
-        "Zerodha Kite, Telegram/WhatsApp alerts aur Gemini model — ye ek baar set karne wali settings hain. "
+        "Zerodha Kite, Telegram/WhatsApp alerts and the Gemini model — these are one-time settings. "
         "Roz ke scan/results AI Trading Desk page par seedhe upar milenge."
     )
 
@@ -1972,7 +1972,7 @@ def render_news_alerts_section() -> None:
         if _shock["kind"] == "CRASH":
             st.error(
                 f"🔴 MARKET CRASH: {_shock['index']} {_shock['change_pct']:+.2f}% aaj — "
-                "naya buy roko, holdings ke support/stop-loss check karo.",
+                "pause fresh buys, check holdings support/stop-loss.",
                 icon=":material/warning:",
             )
         else:
@@ -1990,23 +1990,23 @@ def render_news_alerts_section() -> None:
                 icon=":material/warning:",
             )
         else:
-            st.caption("🟢 Market normal — koi crash/surge threshold cross nahi hua.")
+            st.caption("🟢 Market normal — no crash/surge threshold crossed.")
     else:
-        st.caption("Market data abhi available nahi — thodi der me refresh hoga (har run par Yahoo se 3 indices liye jate hain).")
+        st.caption("Market data unavailable right now — it will refresh shortly (3 indices are fetched from Yahoo on every run).")
 
 
     # --- 2) NewsNow breaking headlines ---
     st.markdown("#### 📰 NewsNow — market-moving khabrein (live)")
     st.caption(
-        "Fed, crude, war, trade deal, RBI, Japan/global jaisi badi khabrein. "
-        "AI Trading Desk page par yehi fragments Telegram/WhatsApp par bhi alert bhejte hain "
-        "(aur laptop band ho to Cloudflare Worker bhejta hai) — yahan sirf live list dikhti hai."
+        "Major headlines on Fed, crude, war, trade deals, RBI and Japan/global cues. "
+        "The same fragments on the AI Trading Desk page also send alerts to Telegram/WhatsApp "
+        "(or via the Cloudflare Worker when the laptop is off) — only the live list is shown here."
     )
     st.session_state.newsnow_enabled = st.toggle(
         "Enable NewsNow alerts",
         value=bool(st.session_state.get("newsnow_enabled", True)),
         key="newsnow_toggle",
-        help="Har 5 minute nayi headlines check hongi; sirf market-moving topics par alert jayega.",
+        help="New headlines are checked every 5 minutes; alerts fire only for market-moving topics.",
     )
     _ncol1, _ncol2 = st.columns([3, 1], vertical_alignment="bottom")
     if _ncol2.button("🔄 Refresh news", key="newsnow_refresh_btn", width="stretch"):
@@ -2035,12 +2035,12 @@ def render_news_alerts_section() -> None:
                 + (f" ({html.escape(str(_item.get('age_label', '')))})" if _item.get('age_label') else "") + "</span>",
                 unsafe_allow_html=True,
             )
-            st.caption(f"Asar: {_item.get('impact', '')} · Action: {_item.get('action', '')}")
+            st.caption(f"Impact: {_item.get('impact', '')} · Action: {_item.get('action', '')}")
     else:
-        st.info("Abhi koi market-moving headline nahi mili. Market hours me har 5 min me refresh hota hai.")
+        st.info("No market-moving headline found right now. Refreshes every 5 minutes during market hours.")
 
     # --- 3) Alerts already sent this session ---
-    st.markdown("#### 📋 Alerts jo bheje gaye hain (is session me)")
+    st.markdown("#### 📋 Alerts sent (this session)")
     if st.session_state.get("alert_dispatch_log"):
         _clean = [
             {k: v for k, v in row.items() if k != "timestamp_iso"}
@@ -2053,14 +2053,14 @@ def render_news_alerts_section() -> None:
             alt="Telegram and WhatsApp dispatch history",
         )
         st.caption(
-            "Ye log sirf is browser session ka hai. Telegram/WhatsApp par jo alerts gaye "
-            "hain unki pakki list phone par hi milegi — Cloudflare se gaye alerts yahan nahi dikhte."
+            "This log covers only this browser session. For the confirmed list of alerts sent to Telegram/WhatsApp, "
+            "check the phone itself — alerts sent via Cloudflare do not appear here."
         )
     else:
         st.info(
-            "Is session me abhi koi alert nahi bheja gaya. "
-            "Alerts tab bante hain jab koi trigger ho (crash/surge, badi khabar, ya BUY/SELL signal) "
-            "— us waqt ye log yahi bhar jayega."
+            "No alerts have been sent in this session yet. "
+            "Alerts are generated only when a trigger fires (crash/surge, major news, or a BUY/SELL signal) "
+            "— this log fills up at that time."
         )
 
     _render_alerts_panel()

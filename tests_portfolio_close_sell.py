@@ -256,7 +256,7 @@ class AutoCloseTabTests(unittest.TestCase):
 
     def test_double_submit_guard_present(self):
         self.assertIn("_last_trade_sig", SRC)
-        self.assertIn("duplicate entry rok di gayi", SRC)
+        self.assertIn("duplicate entry blocked", SRC)
 
     def test_manual_close_tab_button_present(self):
         self.assertIn("✕ Close tab", SRC)

@@ -89,7 +89,7 @@ def save_alert_config_to_toml(updates: dict[str, Any]) -> tuple[bool, str]:
     path = _alerts_secrets_path()
     clean = {k: str(v).strip() for k, v in (updates or {}).items() if str(v or "").strip()}
     if not clean:
-        return False, "Koi value save karne ke liye nahi hai (sab khaali hain)."
+        return False, "No value to save (all fields are empty)."
     try:
         text = path.read_text(encoding="utf-8") if path.is_file() else ""
     except OSError:
@@ -424,45 +424,45 @@ def check_market_shock(
 NEWS_TOPICS: dict[str, dict[str, Any]] = {
     "Fed / US Rates": {
         "keywords": ["fed", "federal reserve", "powell", "rate hike", "rate cut", "rates held", "us inflation", "cpi"],
-        "impact_pos": "US rates soft: global risk-on, FII inflows, rupee & IT ko support",
+        "impact_pos": "US rates soft: global risk-on, FII inflows, support for rupee & IT",
         "impact_neg": "Fed hawkish/rate-hike: dollar strong, FII outflow risk, IT/banking pressure",
-        "action": "Naya buy roko/support check karo; IT stocks me jyada dhyan do. Rate-cut news aaye to dip-buy socho.",
+        "action": "Pause fresh buys and check support; give extra attention to IT stocks. On rate-cut news, consider a dip-buy.",
     },
     "Crude Oil": {
         "keywords": ["crude", "oil prices", "brent", "wti", "opec", "petrol", "diesel"],
-        "impact_pos": "Crude upar: OMCs (BPCL/HPCL/IOC), paints, tyre, aviation par pressure; energy cos ko fayda",
-        "impact_neg": "Crude neeche: OMCs/paints/tyre ko fayda, current account improve",
-        "action": "Crude spike par OMC/paint/tyre avoid; crude girne par inme dip-buy socho.",
+        "impact_pos": "Crude higher: pressure on OMCs (BPCL/HPCL/IOC), paints, tyres, aviation; benefit to energy companies",
+        "impact_neg": "Crude lower: benefit to OMCs/paints/tyres, current account improves",
+        "action": "Avoid OMC/paint/tyre stocks on a crude spike; consider dip-buys in them when crude falls.",
     },
     "Trade Deal / Tariff": {
         "keywords": ["trade deal", "trade war", "tariff", "export ban", "import duty", "fta", "deal signed", "deal postponed"],
-        "impact_pos": "Deal sign/relief: exporters (IT, pharma, textiles) ko fayda, market up",
-        "impact_neg": "Deal delay/tariff badhe: exporter stocks pressure, rupee weak, market down",
-        "action": "Exporter-heavy portfolio hai to support check karo; deal-delay par fresh buy 1-2 din talo.",
+        "impact_pos": "Deal signed/relief: benefit to exporters (IT, pharma, textiles), market higher",
+        "impact_neg": "Deal delay/tariff hikes: pressure on exporter stocks, rupee weak, market lower",
+        "action": "If the portfolio is exporter-heavy, check support; on deal delays, defer fresh buys by 1-2 days.",
     },
     "War / Geopolitics": {
         "keywords": ["war", "attack", "missile", "invasion", "ceasefire", "sanctions", "red sea", "defence deal"],
-        "impact_pos": "Tension kam/ceasefire: risk-on rally, defence stocks thande, market up",
-        "impact_neg": "War/tension badhe: crash risk, crude spike, defence stocks up",
-        "action": "War headline par panic sell mat karo — pehle index/support check karo.",
+        "impact_pos": "Tension easing/ceasefire: risk-on rally, defence stocks cool off, market higher",
+        "impact_neg": "War/tension escalation: crash risk, crude spike, defence stocks higher",
+        "action": "Do not panic-sell on war headlines — check the index and support first.",
     },
     "RBI / India Policy": {
         "keywords": ["rbi", "repo rate", "monetary policy", "budget"],
         "impact_pos": "Dovish RBI/budget relief: banking/NBFC up, market rally",
         "impact_neg": "Hawkish RBI/tightening: banking/NBFC pressure, rate-sensitive stocks down",
-        "action": "RBI day par banking stocks me stop-loss tight rakho; policy ke baad hi naya buy socho.",
+        "action": "On RBI policy day, keep tighter stop-losses on banking stocks; consider fresh buys only after the policy.",
     },
     "Japan / Global": {
         "keywords": ["japan", "bank of japan", "yen", "nikkei", "china", "ecb"],
-        "impact_pos": "Global cues positive: FII risk-on, broad rally mumkin",
-        "impact_neg": "Global selloff (Japan/China/EU): FII outflow risk, Indian opening weak",
-        "action": "Global selloff subah dikhe to opening me panic mat karo — pehle 30 min ka trend dekho.",
+        "impact_pos": "Global cues positive: FII risk-on, broad rally possible",
+        "impact_neg": "Global selloff (Japan/China/EU): FII outflow risk, weak Indian opening",
+        "action": "If a global selloff shows in the morning, do not panic at the open — observe the first 30 minutes of trend.",
     },
     "Govt Policy": {
         "keywords": ["cabinet approves", "government policy", "new policy", "budget", "finance ministry", "subsidy", "pli scheme", "export policy", "import policy", "sebi circular", "sebi new rule", "gst change", "tax change"],
-        "impact_pos": "Policy support/relief: fayda uthane wale sectors (infra, defence, EV, exports) me rally",
-        "impact_neg": "Policy tightening/tax badhe: affected sectors par pressure, broad market weak ho sakta hai",
-        "action": "Policy jis sector ko fayda/nuksan deta hai, usi sector ke stocks pehle check karo. Khabar ke baad sector chart dekho, phir entry/exit.",
+        "impact_pos": "Policy support/relief: rally in beneficiary sectors (infra, defence, EV, exports)",
+        "impact_neg": "Policy tightening / tax hikes: pressure on affected sectors, the broad market may weaken",
+        "action": "Check stocks of the sector helped or hurt by the policy first. After the news, review the sector chart, then decide entry/exit.",
     },
     # Block Deal / Stake Sale is a SEPARATE topic from Company Orders &
     # Deals: a PE/promoter stake sale changes shareholding, it is NOT an
@@ -470,27 +470,27 @@ NEWS_TOPICS: dict[str, dict[str, Any]] = {
     # acquisition" (that label caused false crash fear on stake-sale news).
     "Block Deal / Stake Sale": {
         "keywords": ["block deal", "bulk deal", "stake sale", "stake sold", "sells stake", "sold stake", "offload stake", "divests stake", "promoter sells", "pe investor sells", "private equity sells"],
-        "impact_pos": "Block deal me bada buyer: stock me interest/support mil sakta hai — buyer identity aur deal price check karo",
-        "impact_neg": "PE/promoter stake sale: short-term supply/overhang pressure, stock me dabav possible — buyer aur % stake check karo",
-        "action": "Block deal/stake sale hai to pehle buyer, % stake aur deal price verify karo; bina confirmation fresh entry avoid karein.",
+        "impact_pos": "Large buyer in a block deal: renewed interest/support may emerge — verify buyer identity and deal price",
+        "impact_neg": "PE/promoter stake sale: short-term supply/overhang pressure may weigh on the stock — verify the buyer and % stake",
+        "action": "For a block deal/stake sale, verify the buyer, % stake and deal price first; avoid fresh entries without confirmation.",
     },
     "Company Orders & Deals": {
         "keywords": ["wins order", "won order", "order worth", "bagged order", "contract worth", "crore deal", "acquisition", "merger", "deal cancelled", "deal canceled", "acquisition called off", "merger called off"],
-        "impact_pos": "Bada order/deal: usi stock me gap-up/rally, sector peers me bhi interest",
-        "impact_neg": "Deal cancel/failed acquisition: stock me sharp fall possible",
-        "action": "Order news par stock gap-up khule to chase mat karo — VWAP/support par dip-buy socho. Tumhari holding hai to puraani entry par profit-lock socho.",
+        "impact_pos": "Large order/deal: possible gap-up/rally in the stock, interest in sector peers too",
+        "impact_neg": "Deal cancelled / failed acquisition: sharp fall possible in the stock",
+        "action": "If the stock gaps up on order news, do not chase — consider a dip-buy near VWAP/support. If it is your holding, consider profit-locking near the old entry.",
     },
     "Threats & Probes": {
         "keywords": ["sebi probe", "sebi bans", "fraud", "scam", "raid", "investigation", "penalty", "fine imposed", "default", "insolvency", "bankruptcy", "downgrade"],
-        "impact_pos": "Threat clear/question cleared: stock me relief rally possible",
-        "impact_neg": "Probe/fraud/penalty: stock me sharp fall, sector contagion, FII/DII exit risk",
-        "action": "Agar tumhari holding hai to support check karo aur exit socho; naya buy bilkul talo jab tak clear na ho.",
+        "impact_pos": "Threat cleared / questions answered: relief rally possible in the stock",
+        "impact_neg": "Probe/fraud/penalty: sharp fall in the stock, sector contagion, FII/DII exit risk",
+        "action": "If it is your holding, check support and consider an exit; avoid fresh buys until the matter is clear.",
     },
     "Results / Earnings": {
         "keywords": ["results", "earnings", "q2 profit", "beat estimates", "miss estimates", "revenue growth", "dividend"],
-        "impact_pos": "Strong results: stock-specific rally, sector up",
+        "impact_pos": "Strong results: stock-specific rally, sector higher",
         "impact_neg": "Weak results: stock-specific fall, sector contagion possible",
-        "action": "Result ke baad gap-up chase mat karo; gap-down par support check karke hi averaging socho.",
+        "action": "Do not chase a gap-up after results; on a gap-down, consider averaging only after checking support.",
     },
 }
 _STRONG_NEG = {"crash", "plunge", "fall", "falls", "drop", "drops", "slump", "panic", "selloff", "tumble", "decline", "postponed", "delayed", "cancelled", "ban", "sanction", "war", "attack", "missile", "hike", "surge in yields"}
@@ -521,11 +521,11 @@ INTRADAY_PRICE_MARKERS = (
     "trades higher", "slumps", "tumbles",
 )
 NEGATIVE_ACTION_HINT = (
-    "Negative trigger — key support breakdown aur volume check karein, "
-    "bina confirmation fresh entry avoid karein."
+    "Negative trigger — check the key support breakdown and volume, "
+    "avoid fresh entries without confirmation."
 )
 POSITIVE_ACTION_NOTE = (
-    "Gap-up khule to chase mat karo — VWAP/support par pullback-dip par entry socho."
+    "If it gaps up, do not chase — consider entry on a pullback-dip near VWAP/support."
 )
 SEEN_NEWS_PATH = Path(__file__).resolve().parent / "seen_news.json"
 SEEN_NEWS_MAX_AGE_DAYS = 7
@@ -539,7 +539,7 @@ def _sentiment_aligned_action(rule_action: str, sentiment: str) -> str:
         return NEGATIVE_ACTION_HINT
     if sentiment == "Positive":
         return rule_action if rule_action else POSITIVE_ACTION_NOTE
-    return "Impact clear nahi — headline verify karke chart aur support/volume dekho, phir decide karo."
+    return "Impact is unclear — verify the headline, check the chart and support/volume, then decide."
 
 
 def is_official_source(publisher: str = "", link: str = "") -> bool:
@@ -819,7 +819,7 @@ def classify_market_news(title: str) -> dict[str, Any] | None:
     elif pos_hits > neg_hits:
         sentiment, impact = "Positive", rule["impact_pos"]
     else:
-        sentiment, impact = "Neutral", "Impact clear nahi — headline verify karke chart dekho."
+        sentiment, impact = "Neutral", "Impact is unclear — verify the headline and check the chart."
     return {
         "topic": matched_topic, "keyword": matched_kw, "sentiment": sentiment,
         "impact": impact,
@@ -915,17 +915,17 @@ def format_market_shock_alert(shock: dict[str, Any], headlines: list[str] | None
         lines.append(f"• {label}: {price:,.2f} ({pct:+.2f}%)")
     if headlines:
         lines.append("")
-        lines.append("📰 Top khabar:")
+        lines.append("📰 Top headline:")
         for h in headlines[:2]:
             lines.append(f"• {_short_text(h, 120)}")
     lines.append("")
     lines.append("🎯 Action:")
     if kind == "CRASH":
-        lines.append("• Naya buy roko — pehle holdings ka support/SL check karo")
-        lines.append("• Panic sell mat karo; support tootne par hi exit socho")
+        lines.append("• Pause fresh buys — check holdings support/SL first")
+        lines.append("• Do not panic-sell; consider an exit only on a support breakdown")
     else:
-        lines.append("• Sirf confirmed breakout par entry socho")
-        lines.append("• Overextended stock chase mat karo")
+        lines.append("• Consider entry only on a confirmed breakout")
+        lines.append("• Do not chase overextended stocks")
     return "\n".join(lines)
 
 
@@ -961,11 +961,11 @@ def format_news_alert(classified: dict[str, Any], title: str, publisher: str = "
         f"📰 {_short_text(title, 220)}",
     ]
     if impact:
-        lines += ["", f"🎯 Asar: {impact}"]
+        lines += ["", f"🎯 Impact: {impact}"]
     if action:
         lines.append(f"✅ Action: {action}")
     lines.append("")
-    lines.append("⚠️ Early flag hai — verify karke, chart/support dekh ke hi decision lo.")
+    lines.append("⚠️ Early flag — verify first, then decide after checking chart/support.")
     return "\n".join(lines)
 
 
@@ -977,10 +977,10 @@ def format_premarket_briefing(
 ) -> str:
     """Format the pre-market (08:30-09:15 IST) briefing for WhatsApp/Telegram (mobile-first)."""
     lines = [
-        "🌅 PRE-MARKET — aaj ka plan",
+        "🌅 PRE-MARKET — today's plan",
         f"🕐 {now_ist().strftime('%d %b, %I:%M %p IST')}",
         "",
-        "📊 Indices (pichhla close):",
+        "📊 Indices (previous close):",
     ]
     for label, snap in (indices or {}).items():
         if snap:
@@ -992,7 +992,7 @@ def format_premarket_briefing(
         else:
             lines.append(f"• {label}: data unavailable")
     lines.append("")
-    lines.append("📰 Raat bhar ki badi khabrein:")
+    lines.append("📰 Overnight headlines:")
     shown = 0
     for item in (breaking or [])[:4]:
         sent = item.get("sentiment", "")
@@ -1004,17 +1004,17 @@ def format_premarket_briefing(
         )
         shown += 1
     if not shown:
-        lines.append("• Koi badi market-moving khabar nahi mili.")
+        lines.append("• No major market-moving headline found.")
     if top_movers:
         lines.append("")
-        lines.append("🔥 Kal ke top movers:")
+        lines.append("🔥 Previous session top movers:")
         for row in top_movers[:5]:
             lines.append(
                 f"• {row.get('Ticker', '')}: {float(row.get('Price', 0) or 0):,.2f} "
                 f"({float(row.get('Day %', 0) or 0):+.2f}%) — {row.get('Setup', '')}"
             )
     lines.append("")
-    lines.append("🎯 Plan: khabar wale sectors pehle dekho → support/VWAP par hi entry/exit socho. Panic decision nahi.")
+    lines.append("🎯 Plan: review headline-linked sectors first → consider entry/exit near support/VWAP only. No panic decisions.")
     return "\n".join(lines)
 
 
@@ -1049,12 +1049,12 @@ def format_trade_alert(bundle: dict[str, Any], execution_status: str = "Signal A
     lines = [
         f"{emoji} UNISYNC SIGNAL — {action} {symbol} ({product})",
         "",
-        f"📱 Zerodha/Kite mein ye daalo:",
+        f"📱 Enter in Zerodha/Kite:",
         f"   {exchange}:{symbol} | {product} | {order_type}",
         f"   Qty: {qty} | Entry: ₹{entry:,.2f}",
         f"   SL: ₹{stop_loss:,.2f} | Target: ₹{target:,.2f}",
         f"   Risk/share: ₹{per_share_risk:,.2f} | Total risk: ₹{risk.get('actual_risk_inr', 0):,.2f}",
-        f"   Net R:R (charges ke baad): {net_rr:.2f}:1 (est. cost ₹{risk.get('est_total_cost_inr', 0):,.2f})",
+        f"   Net R:R (after charges): {net_rr:.2f}:1 (est. cost ₹{risk.get('est_total_cost_inr', 0):,.2f})",
         "",
         f"Time: {now_ist().strftime('%d %b %Y, %H:%M IST')} | Live: ₹{bundle.get('live', 0):,.2f} ({bundle.get('pct', 0):+.2f}%)",
         f"Conviction: {plan.get('conviction', 0)}% | Risk Verdict: {risk.get('verdict', 'CAUTION')}",
@@ -1067,7 +1067,7 @@ def format_trade_alert(bundle: dict[str, Any], execution_status: str = "Signal A
     ]
     if risk.get("warnings"):
         lines.append(f"Risk Notes: {'; '.join(risk['warnings'][:2])}")
-    lines.append("Note: signal sirf information hai — Kite app mein live price check karke hi order karo.")
+    lines.append("Note: this signal is information only — verify the live price in the Kite app before placing an order.")
     return "\n".join(lines)
 
 

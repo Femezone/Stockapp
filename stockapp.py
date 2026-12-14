@@ -1891,7 +1891,7 @@ def _render_portfolio_ticker_editor():
     _hist = st.session_state.trade_history
     _entries = [(i, e) for i, e in enumerate(_hist) if e.get("Ticker") == _tick]
     if not _entries:
-        st.caption(f"{_tick} ki koi entry nahi mili.")
+        st.caption(f"No entries found for {_tick}.")
         return
     st.markdown(f"##### Edit entries — {_tick}")
     # Missing-Buy repair: agar is ticker ki koi Sell bina matching Buy ke hai
@@ -1908,9 +1908,9 @@ def _render_portfolio_ticker_editor():
     if _has_orphan_sell:
         with st.container(border=True):
             st.markdown(
-                f"**⚠ {_tick} ki Sell entry ka matching Buy nahi mila.** "
-                "Agar aapne pehle Buy kiya tha, toh neeche uski detail daal dein — "
-                "Sell ledger mein buy rate aur P&L apne aap match ho jayega."
+                f"**⚠ No matching Buy found for the Sell entry of {_tick}.** "
+                "If you bought this stock earlier, add its details below — "
+                "the buy rate and P&L in the Sell History will match automatically."
             )
             with st.form(f"pf_addbuy_{_tick}"):
                 _ab1, _ab2, _ab3, _ab4 = st.columns(4)
@@ -2011,7 +2011,7 @@ def _render_portfolio_ticker_editor():
                 if _error:
                     # Roll back: never leave a broken entry in the history.
                     _hist[_idx] = _old_entry
-                    st.error(_error + " Entry pehle jaisi hi rakhi gayi hai.")
+                    st.error(_error + " The entry was left unchanged.")
                 else:
                     st.session_state.custom_holdings = _holdings
                     st.session_state.realized_pnl = _realized
@@ -2027,7 +2027,7 @@ def _render_portfolio_ticker_editor():
             if _confirming:
                 _dc1, _dc2, _dc3 = st.columns([2, 1, 1], gap="small", vertical_alignment="center")
                 with _dc1:
-                    st.markdown("<span style='color:#dc2626;font-weight:700'>Sure? Ye entry delete ho jayegi.</span>", unsafe_allow_html=True)
+                    st.markdown("<span style='color:#dc2626;font-weight:700'>Delete this entry?</span>", unsafe_allow_html=True)
                 with _dc2:
                     if st.button("Yes, delete", key=f"pf_del_yes_{_idx}", type="primary", width="stretch"):
                         _removed = _hist.pop(_idx)
@@ -2035,7 +2035,7 @@ def _render_portfolio_ticker_editor():
                         _holdings, _realized, _error = _recompute_portfolio_from_history()
                         if _error:
                             _hist.insert(_idx, _removed)  # rollback
-                            st.error(_error + " Entry delete nahi hui.")
+                            st.error(_error + " The entry was not deleted.")
                         else:
                             st.session_state.custom_holdings = _holdings
                             st.session_state.realized_pnl = _realized
@@ -2132,7 +2132,7 @@ if selected and selected_section == "Portfolio":
             if _wl_owner_now:
                 st.caption(f"✓ Is stock in watchlist(s): {', '.join(_wl_owner_now)}")
             else:
-                st.caption("Abhi kisi watchlist mein nahi hai — neeche se add karo.")
+                st.caption("Not in any watchlist yet — add it below.")
         _name_col, _price_col, _chg_col, _wl_col = st.columns(
             [3, 1.15, 1.15, 1.35], gap="small", vertical_alignment="bottom",
         )
@@ -2191,8 +2191,8 @@ if selected and selected_section == "Portfolio":
                 st.session_state[trade_price_key] = float(selected_data["price"])
             _held_now = next((int(h.get("shares", 0)) for h in st.session_state.custom_holdings
                               if h.get("ticker") == ticker), 0)
-            st.caption(f"{ticker}: holding = {_held_now} share(s) — Sell quantity isse zyada nahi ho sakta. "
-                       f"Price field mein latest quote pre-filled hai, zaroorat ho toh badal dein.")
+            st.caption(f"{ticker}: current holding = {_held_now} share(s) — sell quantity cannot exceed this. "
+                       f"The latest quote is pre-filled in the price field; adjust it if needed.")
             with st.form(f"trade_form_{ticker}"):
                 _side_col, quantity_col, price_col, submit_col = st.columns(
                     [1.3, 1, 1.3, 1], vertical_alignment="bottom",
@@ -2237,7 +2237,7 @@ if selected and selected_section == "Portfolio":
                     # Double-click / double-submit within the same minute:
                     # tab pehle hi band ho chuka hota hai, yeh safety net hai
                     # taaki dusri duplicate entry na bane.
-                    st.warning("Yeh trade abhi-abhi record ho chuki hai — duplicate entry rok di gayi.")
+                    st.warning("This trade was just recorded — duplicate entry blocked.")
                 else:
                     updated, realized, error = apply_portfolio_trade(
                         st.session_state.custom_holdings,
@@ -2273,7 +2273,7 @@ if selected and selected_section == "Portfolio":
                             # karke double entry nahi banegi. Naya stock
                             # click/search karne par nayi tab khulegi.
                             st.session_state["_trade_flash"] = (
-                                f"✅ {side} record ho gaya: {int(quantity)} × {ticker} "
+                                f"✅ {side} recorded: {int(quantity)} × {ticker} "
                                 f"@ ₹{float(trade_price):,.2f}"
                                 + (f" · Realized ₹{realized:+,.2f}" if side == "Sell" else "")
                             )
@@ -2330,19 +2330,19 @@ def _entry_plan(price, atr, support, resistance, horizon):
 def _entry_verdict(score, qualifies, direction, rsi, news_score, horizon):
     """Decide ENTRY NOW / WAIT / AVOID for a candidate. Returns (label, reason)."""
     if direction == "SELL":
-        return "⛔ AVOID (downtrend)", "Setup bearish hai — short-term me entry avoid karo."
+        return "⛔ AVOID (downtrend)", "Setup is bearish — avoid entry in the short term."
     if horizon == "short":
         if qualifies and score >= 55:
-            return "✅ ENTRY NOW", f"Volume-backed breakout (score {score}) — momentum saaf hai."
+            return "✅ ENTRY NOW", f"Volume-backed breakout (score {score}) — momentum looks strong."
         if qualifies:
-            return "👀 WAIT — pullback par", f"Setup sahi hai lekin score ({score}) kam hai; VWAP ke paas dip par lo."
-        return "⏳ WAIT", "Abhi threshold cross nahi hua — consolidation hai, trigger ka wait karo."
+            return "👀 WAIT — pullback entry", f"Setup is valid but score ({score}) is low; enter near VWAP on a dip."
+        return "⏳ WAIT", "Threshold not crossed yet — consolidation phase; wait for the trigger."
     # long horizon
     if score >= 62 and news_score >= -10 and not (rsi and rsi >= 78):
-        return "✅ ENTRY NOW", f"Trend + score ({score}) strong hai — position banao, stop-loss ke saath."
+        return "✅ ENTRY NOW", f"Trend + score ({score}) is strong — build a position with a stop-loss."
     if score >= 52:
-        return "👀 WAIT — dip par", f"Trend theek hai (score {score}); RSI {rsi} par overextended hai to pullback ka wait karo." if rsi and rsi >= 70 else f"Score {score} borderline hai — 50-day average ke paas entry better rahegi."
-    return "⏳ WAIT", "Abhi long-term setup confirm nahi — Mixed zone hai."
+        return "👀 WAIT — on a dip", f"Trend is fine (score {score}); RSI {rsi} is overextended, so wait for a pullback." if rsi and rsi >= 70 else f"Score {score} is borderline — entry near the 50-day average would be better."
+    return "⏳ WAIT", "Long-term setup not confirmed yet — mixed zone."
 
 
 def _exit_verdict(holding, snap, news_score):
@@ -2350,22 +2350,22 @@ def _exit_verdict(holding, snap, news_score):
     live = float(snap.get("live") or 0)
     cost = float(holding.get("avg_cost") or 0)
     if live <= 0 or cost <= 0:
-        return "⏳ HOLD / CHECK", "Live price available nahi — data refresh karke dekho."
+        return "⏳ HOLD / CHECK", "Live price unavailable — refresh the data."
     pnl_pct = (live - cost) / cost * 100
     support = float(snap.get("support_20d") or 0)
     signal = str(snap.get("rule_signal", ""))
     rsi = float(snap.get("rsi") or 50)
     if support and live < support * 0.995:
-        return "🔴 EXIT / SELL", f"Price 20D support ₹{support:,.2f} ke neeche break ho gaya (P&L {pnl_pct:+.1f}%) — trend toot raha hai, exit socho."
+        return "🔴 EXIT / SELL", f"Price broke below the 20-day support of ₹{support:,.2f} (P&L {pnl_pct:+.1f}%) — trend is weakening; consider an exit."
     if "Bearish" in signal and news_score <= -15:
-        return "🔴 EXIT / SELL", f"Bearish technicals + negative news ({news_score:+d}) — dono weak, exit consider karo (P&L {pnl_pct:+.1f}%)."
+        return "🔴 EXIT / SELL", f"Bearish technicals + negative news ({news_score:+d}) — both weak; consider an exit (P&L {pnl_pct:+.1f}%)."
     if rsi >= 78 and pnl_pct >= 25:
-        return "🟡 TRIM / BOOK PROFIT", f"RSI {rsi:.0f} overbought aur profit {pnl_pct:+.1f}% hai — partial profit book karke position halki karo."
+        return "🟡 TRIM / BOOK PROFIT", f"RSI {rsi:.0f} is overbought and profit is {pnl_pct:+.1f}% — book partial profit and reduce the position."
     if "Bearish" in signal:
-        return "🟡 CAUTION / HOLD", f"Technicals bearish hain lekin news stable hai — hold karo, stop-loss (support) ke neeche niklo (P&L {pnl_pct:+.1f}%)."
+        return "🟡 CAUTION / HOLD", f"Technicals are bearish but news is stable — hold, and exit below the stop-loss (support) (P&L {pnl_pct:+.1f}%)."
     if pnl_pct <= -18:
-        return "🟡 REVIEW", f"P&L {pnl_pct:+.1f}% deep loss me hai — fundamentals/news zaroor recheck karo, averaging tabhi jab trend wapas upar ho."
-    return "🟢 HOLD", f"Trend/news stable hain (P&L {pnl_pct:+.1f}%) — hold rakho, stop-loss trail karo."
+        return "🟡 REVIEW", f"P&L {pnl_pct:+.1f}% is in deep loss — recheck fundamentals/news; average only when the trend turns up again."
+    return "🟢 HOLD", f"Trend/news are stable (P&L {pnl_pct:+.1f}%) — hold and trail the stop-loss."
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -2884,11 +2884,11 @@ def _apply_sell_edit(hist_idx, qty, price, when_str, company=""):
     Returns (ok, message)."""
     hist = st.session_state.trade_history
     if hist_idx is None or not (0 <= int(hist_idx) < len(hist)):
-        return False, "Sell entry nahi mili (index purana ho gaya) — page refresh karke dobara try karein."
+        return False, "Sell entry not found (stale index) — refresh the page and try again."
     if int(qty) <= 0 or float(price) <= 0:
-        return False, "Quantity aur sell rate dono 0 se zyada hone chahiye."
+        return False, "Quantity and sell rate must both be greater than zero."
     if _parse_entry_time(when_str) is None:
-        return False, "Date galat hai — YYYY-MM-DD HH:MM format use karein."
+        return False, "Invalid date — use YYYY-MM-DD HH:MM format."
     old = dict(hist[int(hist_idx)])
     hist[int(hist_idx)] = {**old, "Side": "Sell", "Quantity": int(qty),
                             "Price": float(price), "Time": when_str,
@@ -2900,15 +2900,15 @@ def _apply_sell_edit(hist_idx, qty, price, when_str, company=""):
         # rollback: restore old entry and original order is good enough
         # (sort is stable enough for display; rebuild uses reversed order)
         hist[int(hist_idx)] = old if int(hist_idx) < len(hist) else old
-        return False, error + " Row pehle jaisi hi rakhi gayi hai."
+        return False, error + " The row was left unchanged."
     st.session_state.custom_holdings = holdings
     st.session_state.realized_pnl = realized
     try:
         persist_stock_profile()
     except (sqlite3.Error, OSError) as exc:
         print(f"Stock profile save error: {type(exc).__name__}")
-        return False, "Sell edit is session mein ho gaya, lekin save fail — dobara Save karein."
-    return True, f"✅ Sell row save ho gayi ({old.get('Ticker','')} @ ₹{float(price):,.2f})."
+        return False, "The sell edit applied in this session but could not be saved — please save again."
+    return True, f"✅ Sell row saved ({old.get('Ticker','')} @ ₹{float(price):,.2f})."
 
 
 def _apply_sell_edits(changes):
@@ -2919,18 +2919,18 @@ def _apply_sell_edits(changes):
     history list is restored. Returns (ok, message)."""
     hist = st.session_state.trade_history
     if not changes:
-        return False, "Koi change nahi mila — pehle cell edit karein, phir Save dabayein."
+        return False, "No changes found — edit a cell first, then click Save."
     snapshot = [dict(e) for e in hist]
     for ch in changes:
         idx = int(ch["hist_idx"])
         if not (0 <= idx < len(snapshot)):
-            return False, "Sell entry nahi mili (index purana ho gaya) — page refresh karke dobara try karein."
+            return False, "Sell entry not found (stale index) — refresh the page and try again."
         if int(ch["qty"]) <= 0 or float(ch["price"]) <= 0:
             st.session_state.trade_history = snapshot
-            return False, "Quantity aur sell rate dono 0 se zyada hone chahiye."
+            return False, "Quantity and sell rate must both be greater than zero."
         if _parse_entry_time(ch["when"]) is None:
             st.session_state.trade_history = snapshot
-            return False, f"Date galat hai: '{ch['when']}' — YYYY-MM-DD HH:MM format use karein."
+            return False, f"Invalid date: '{ch['when']}' — use YYYY-MM-DD HH:MM format."
         hist[idx] = {**snapshot[idx], "Side": "Sell", "Quantity": int(ch["qty"]),
                      "Price": float(ch["price"]), "Time": ch["when"],
                      "Company": ch.get("company") or snapshot[idx].get("Company", "")}
@@ -2939,15 +2939,15 @@ def _apply_sell_edits(changes):
     holdings, realized, error = _recompute_portfolio_from_history()
     if error:
         st.session_state.trade_history = snapshot
-        return False, error + " Koi row save nahi hui — sab pehle jaisi rakhi gayi hain."
+        return False, error + " No rows were saved — everything was left unchanged."
     st.session_state.custom_holdings = holdings
     st.session_state.realized_pnl = realized
     try:
         persist_stock_profile()
     except (sqlite3.Error, OSError) as exc:
         print(f"Stock profile save error: {type(exc).__name__}")
-        return False, "Edits is session mein ho gaye, lekin save fail — dobara Save karein."
-    return True, f"✅ {len(changes)} sell row(s) save ho gayi."
+        return False, "Edits applied in this session but could not be saved — please save again."
+    return True, f"✅ {len(changes)} sell row(s) saved."
 
 
 def _close_position(ticker, price):
@@ -2989,9 +2989,9 @@ def _add_matching_buy(ticker, qty, price, date_str, company=""):
     hist = st.session_state.trade_history
     buy_dt = _parse_entry_time(date_str)
     if buy_dt is None:
-        return False, "Date format galat hai — YYYY-MM-DD HH:MM use karein."
+        return False, "Invalid date format — use YYYY-MM-DD HH:MM."
     if int(qty) <= 0 or float(price) <= 0:
-        return False, "Quantity aur price dono 0 se zyada hone chahiye."
+        return False, "Quantity and price must both be greater than zero."
     new_entry = {
         "Time": date_str, "Side": "Buy", "Ticker": ticker,
         "Quantity": int(qty), "Price": float(price),
@@ -3010,16 +3010,16 @@ def _add_matching_buy(ticker, qty, price, date_str, company=""):
     holdings, realized, error = _recompute_portfolio_from_history()
     if error:
         del hist[insert_at]
-        return False, error + " Buy entry add nahi hui."
+        return False, error + " The Buy entry was not added."
     st.session_state.custom_holdings = holdings
     st.session_state.realized_pnl = realized
     try:
         persist_stock_profile()
     except (sqlite3.Error, OSError) as exc:
         print(f"Stock profile save error: {type(exc).__name__}")
-        return False, "Buy add ho gaya is session mein, lekin save fail — dobara Save karein."
-    return True, (f"Buy add ho gaya: {int(qty)} × {ticker} @ ₹{float(price):,.2f} on {date_str}. "
-                  f"Ab Sell ledger mein matching Buy rate/P&L dikhega.")
+        return False, "Buy added in this session but could not be saved — please save again."
+    return True, (f"Buy added: {int(qty)} × {ticker} @ ₹{float(price):,.2f} on {date_str}. "
+                  f"The matching Buy rate/P&L will now show in the Sell History.")
 
 
 @st.fragment(run_every="300s")
@@ -3052,8 +3052,8 @@ def render_portfolio():
     _disp_col2.metric("Sells recorded", str(len(_ledger_rows)))
     _disp_col3.metric("Open positions", str(len(st.session_state.custom_holdings)))
     if holdings_df.empty:
-        st.info("Abhi koi open position nahi hai. Search karke Buy record karein — "
-                "aur jo pehle sell kiya hai, woh neeche Sell History mein dikhega.")
+        st.info("No open positions yet. Search and record a Buy — "
+                "stocks sold earlier will appear in Sell History below.")
     else:
         priced = holdings_df.dropna(subset=["Market value"])
         total_value = priced["Market value"].sum()
@@ -3125,7 +3125,7 @@ def render_portfolio():
     # User asked for this explicitly: after selling, which stock was sold at
     # what rate/date and how much P&L was booked must stay visible so the
     # trading style can be tracked.
-    st.markdown("#### 💰 Sell History — booked trades (P&L track karne ke liye)")
+    st.markdown("#### 💰 Sell History — booked trades")
     if _ledger_rows:
         # USER'S EXACT ASK: koi alag table/form/popup NAHI chahiye — edit
         # USI Sell History table ke cells mein hi hona chahiye. Isi liye yeh
@@ -3185,19 +3185,19 @@ def render_portfolio():
             st.session_state["_trade_flash"] = _msg4 if _ok4 else f"⚠ {_msg4}"
             st.rerun(scope="app")
         st.caption(
-            "✏️ Cell par click karke wahi edit karein (Date / Company / Qty / Sell rate), "
-            "phir **💾 Save edits**. Buy rate / P&L / Hold auto-compute hote hain."
+            "Click a cell to edit it in place (Date / Company / Qty / Sell rate), "
+            "then click **💾 Save edits**. Buy rate / P&L / Hold are auto-calculated."
         )
         st.caption(
             f"Total booked: **₹{_ledger_realized:+,.2f}** · {len(_ledger_rows)} sell(s)"
-            + (" · ⚠ 'no matching Buy' wali row ka Buy entry flip ho gaya tha — "
-               "holdings Edit se matching Buy add karne par P&L match ho jayega."
+            + (" · ⚠ The 'no matching Buy' row lost its Buy entry — "
+               "add the matching Buy from Holdings Edit to match its P&L."
                if any(r.get("Status") == "⚠ no matching Buy" for r in _ledger_rows) else "")
         )
     else:
-        st.info("Abhi tak koi Sell record nahi hai. Jab bhi koi stock bechenge "
-                "(main trade form ya editor ka 'Close position'), woh yahan "
-                "date, qty, rate aur realized P&L ke saath dikhega.")
+        st.info("No sell records yet. When you sell a stock "
+                "(via the trade form or Close position), it will appear here "
+                "with date, quantity, rate and realized P&L.")
     if st.session_state.trade_history:
         with st.expander("Recent portfolio entries (sab Buy/Sell)"):
             st.dataframe(
@@ -3281,19 +3281,19 @@ elif selected_section == "Opportunities":
             "Target1/2 = risk ke 2x/3x levels (stop-loss distance se). Hold: short = 1–3 sessions."
         )
     else:
-        st.info("Abhi koi short-term setup nahi mila (market band hai ya volume spike nahi). Market hours me dobara try karo.")
+        st.info("No short-term setup found yet (market closed or no volume spike). Please try again during market hours.")
 
     st.divider()
     st.markdown("#### 🌊 Short-Term Swing — Trend Pullback (backtested v3, CNC long-only)")
     st.caption(
-        "Uptrend (Close > EMA200, EMA50 > EMA200) + ADX>22 me EMA20 ke 2% ke andar pullback, "
-        "RSI 40–58, bullish candle. SL = 1.5×ATR, Target = 2.5R, BE trail +1.5R par. "
-        "Yahi rules walk-forward backtest me +₹26,945 / PF 1.101 diye the (24 stocks, 3y, net of costs) — "
-        "edge patla hai, isliye Net R:R charges+slippage ke baad dikhaya hai. "
-        "Backtest me SL hit ke baad 5 din ka cooldown tha; live me wahi stock dobara signal de to purana SL recheck karo. "
-        "BACKTEST GATE: har signal ke saath us stock ka 3y walk-forward PF dikhta hai (24h cached) — "
-        "sirf PF ≥ 1.20 ∧ ≥8 trades wale stocks ACTIVE BUY hain; baaki 'Strategy Unfit' badge ke saath alag table me hain "
-        "(chhote sample par PF noise hota hai, isliye trade-count guard rakha hai)."
+        "Uptrend (Close > EMA200, EMA50 > EMA200) + ADX>22 with pullback within 2% of EMA20, "
+        "RSI 40–58, bullish candle. SL = 1.5×ATR, Target = 2.5R, BE trail at +1.5R. "
+        "These rules earned +₹26,945 / PF 1.101 in the walk-forward backtest (24 stocks, 3y, net of costs) — "
+        "the edge is thin, so Net R:R is shown after charges + slippage. "
+        "The backtest used a 5-day cooldown after SL hits; in live trading, recheck the previous SL if the same stock signals again. "
+        "BACKTEST GATE: every signal shows that stock's 3-year walk-forward PF (cached 24h) — "
+        "only stocks with PF ≥ 1.20 and ≥8 trades are ACTIVE BUY; others appear in a separate table with the 'Strategy Unfit' badge "
+        "(small samples are noisy, hence the trade-count guard)."
     )
     if swing_rows:
         swing_df = pd.DataFrame(swing_rows)
@@ -3313,16 +3313,16 @@ elif selected_section == "Opportunities":
                 alt="Trend Pullback swing setups that pass the 3-year backtest profit-factor gate",
             )
         else:
-            st.info("Abhi koi stock BACKTEST GATE pass nahi kar raha (PF ≥ 1.20 ∧ ≥8 trades) — neeche unfit signals dekho, unpar trade mat lo.")
+            st.info("No stock passes the BACKTEST GATE yet (PF ≥ 1.20 ∧ ≥8 trades) — see unfit signals below; do not trade them.")
         if not _unfit_df.empty:
-            st.markdown("**⛔ Strategy Unfit (PF < 1.2) — signal hai, lekin historical edge nahi**")
+            st.markdown("**⛔ Strategy Unfit (PF < 1.2) — signal present, but no historical edge**")
             st.dataframe(
                 _unfit_df.style.format(_swing_fmt, na_rep="—"),
                 width="stretch", hide_index=True,
                 alt="Trend Pullback signals whose 3-year backtest profit factor is below 1.2",
             )
     else:
-        st.info("Abhi koi Trend Pullback setup nahi mila — uptrend + ADX>22 + EMA20 pullback combo rare hota hai, roz check karna sahi rahega.")
+        st.info("No Trend Pullback setup found yet — the uptrend + ADX>22 + EMA20 pullback combination is rare; checking daily is recommended.")
 
     st.divider()
     st.markdown("#### 🎯 Long-term — trend + news + 52-week high wale stocks")
@@ -3344,9 +3344,9 @@ elif selected_section == "Opportunities":
         )
         st.caption(
             "Long Score = trend indicators (55%) + news momentum + 1M run + 52w-high proximity. "
-            "52w Pos 100% = stock apne yearly high par hai. ✅ ENTRY NOW wale picks me abhi position "
-            "banana banta hai (stop-loss ke saath); 👀 WAIT wale dip par better rahenge. "
-            "Hold: long = 2–8 weeks, Target1 par aadha profit book karna smart rehta hai."
+            "52w Pos 100% = the stock is at its yearly high. ✅ For ENTRY NOW picks, building a position "
+            "now is reasonable (with stop-loss); 👀 WAIT picks are better on a dip. "
+            "Hold: long = 2–8 weeks; booking half profit at Target1 is sensible."
         )
         # Open a pick directly in Company analysis
         pick_labels = {f"{r['Company']} ({r['Ticker']})": r["Ticker"] for r in long_rows}
@@ -3357,13 +3357,13 @@ elif selected_section == "Opportunities":
             _wl_open_stock({"symbol": ticker_pick, "name": name_pick, "exch": "NSE" if ticker_pick.endswith(".NS") else "BSE"})
             st.rerun(scope="app")
     else:
-        st.info("Long-term scan me koi data nahi mila. Thodi der baad Rescan karo.")
+        st.info("No data returned by the long-term scan. Please rescan after a while.")
 
     st.divider()
-    st.markdown("#### 💼 Mere Holdings — Sell / Hold / Trim check")
+    st.markdown("#### 💼 My Holdings — Sell / Hold / Trim check")
     st.caption(
-        "Aapke existing stocks ka exit check: support break, bearish trend + negative news = "
-        "EXIT socho; overbought + bada profit = TRIM (partial profit book); baaki HOLD."
+        "Exit check for your existing stocks: support break, bearish trend + negative news = "
+        "consider EXIT; overbought + large profit = TRIM (book partial profit); otherwise HOLD."
     )
     if st.session_state.custom_holdings:
         exit_rows = []
@@ -3419,7 +3419,7 @@ elif selected_section == "Opportunities":
             alt="Sell, trim or hold decision for each existing holding",
         )
     else:
-        st.info("Abhi portfolio me koi holding nahi hai. Upar wali ENTRY NOW picks dekh lo — wahi tumhare pehle candidates hain.")
+        st.info("No holdings in the portfolio yet. See the ENTRY NOW picks above — they are your first candidates.")
 
 elif selected_section == "Long-Term Value":
     st.subheader("🏦 Long-Term Value — quality stocks at a discount")
@@ -3477,7 +3477,7 @@ elif selected_section == "Long-Term Value":
             _wl_open_stock({"symbol": lt_ticker_pick, "name": lt_name_pick, "exch": "NSE" if lt_ticker_pick.endswith(".NS") else "BSE"})
             st.rerun(scope="app")
     else:
-        st.info("Abhi koi stock teeno fundamental filters + discount/oversold zone dono pass nahi kar raha. Market correction me ye list bhar sakti hai — thodi der baad Rescan karo.")
+        st.info("No stock passes all three fundamental filters plus a discount/oversold zone yet. This list may fill up during a market correction — please rescan later.")
 
 elif selected_section == "My watchlist":
     st.subheader("👀 My Watchlists")
