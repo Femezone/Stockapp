@@ -2862,13 +2862,13 @@ def _sell_ledger_rows():
                 "Company": entry.get("Company") or ticker,
                 "Ticker": ticker,
                 "Qty": qty,
-                # np.nan (not None) so the inline editor shows a clean blank,
-                # never the literal text "None".
-                "Buy rate (₹)": round(buy_rate, 2) if buy_rate is not None else np.nan,
+                # Display string (never None/NaN): "₹4,986.20" or "—" so the
+                # editor grid shows a clean dash instead of "None".
+                "Buy rate (₹)": (round(buy_rate, 2) if buy_rate is not None else "—"),
                 "Buy date": buy_time[1] if buy_time else "—",
                 "Sell rate (₹)": price,
                 "Realized P&L (₹)": round(realized, 2),
-                "P&L %": round((price - buy_rate) / buy_rate * 100, 2) if buy_rate else np.nan,
+                "P&L %": (round((price - buy_rate) / buy_rate * 100, 2) if buy_rate else "—"),
                 "Hold (days)": hold_days,
                 "Status": matched_label,
                 "History Index": _hist_idx,
@@ -3127,67 +3127,83 @@ def render_portfolio():
     # trading style can be tracked.
     st.markdown("#### 💰 Sell History — booked trades")
     if _ledger_rows:
-        # USER'S EXACT ASK: koi alag table/form/popup NAHI chahiye — edit
-        # USI Sell History table ke cells mein hi hona chahiye. Isi liye yeh
-        # st.data_editor hai: cell par hover/click -> pencil -> wahi cell
-        # edit. Edit ke paas hi neeche 💾 Save hota hai, koi dusra panel
-        # khulta hi nahi. Editable: Date, Company, Qty, Sell rate.
+        # USER'S EXACT ASK (final): koi alag table/form/popup NAHI. Edit aur
+        # Save, INHI table ke andar ek alag "Action" column mein honge.
+        #  • Sadharan mode: har row mein ✏️ Edit button.
+        #  • Edit dabane par USI row ke cells (Date/Company/Qty/Sell rate)
+        #    editable ho jate hain aur Action column mein 💾 Save + ✕ Cancel
+        #    aa jata hai — wahi dabayein, row save. Koi confusing neeche-wala
+        #    bada Save/Cancel button nahi.
         # Buy rate / Buy date / P&L / Hold / Status read-only hain kyunki
-        # woh matched Buy entry se FIFO auto-compute hote hain (portfolio
-        # mein pehle se hote hain).
+        # woh matched Buy entry se FIFO auto-compute hote hain.
         _ledger_df = pd.DataFrame(_ledger_rows)
+        _editing_pos = st.session_state.get("pf_sell_edit_pos")
+        _act_col = "Action"
+        _view_df = _ledger_df.drop(columns=["History Index"]).copy()
+        _view_df[_act_col] = "✏️ Edit"
         _edit_cols = ["Date", "Company", "Qty", "Sell rate (₹)"]
-        _ro_cols = [c for c in _ledger_df.columns
-                    if c not in _edit_cols + ["History Index"]]
-        _edited = st.data_editor(
-            _ledger_df,
-            width="stretch", hide_index=True,
-            num_rows="fixed",
-            disabled=_ro_cols,
-            key="pf_sell_editor",
-            column_config={
-                "Date": st.column_config.TextColumn("Date", help="YYYY-MM-DD HH:MM"),
-                "Sell rate (₹)": st.column_config.NumberColumn("Sell rate (₹)", format="₹%.2f"),
-                "Qty": st.column_config.NumberColumn("Qty", format="%d"),
-                "History Index": None,
-            },
-        )
-        # Purana neeche-wala ticker editor is flow se kabhi na khule
-        st.session_state.pf_edit_ticker = None
-        _sb1, _sb2, _sb3 = st.columns([1.1, 0.9, 4.2])
-        _sell_save = _sb1.button("💾 Save edits", type="primary",
-                                 key="pf_sell_save_btn")
-        _sell_cancel = _sb2.button("Cancel", key="pf_sell_cancel_btn")
-        if _sell_cancel:
-            st.session_state.pop("pf_sell_editor", None)
-            st.rerun(scope="app")
-        if _sell_save:
-            _changes = []
-            for _pos_i in range(len(_ledger_df)):
-                _orig = _ledger_df.iloc[_pos_i]
-                _new = _edited.iloc[_pos_i]
-                _changed = (
-                    str(_new["Date"]) != str(_orig["Date"])
-                    or str(_new["Company"]) != str(_orig["Company"])
-                    or float(_new["Qty"]) != float(_orig["Qty"])
-                    or float(_new["Sell rate (₹)"]) != float(_orig["Sell rate (₹)"])
+        if _editing_pos is not None and 0 <= int(_editing_pos) < len(_view_df):
+            _view_df.loc[int(_editing_pos), _act_col] = "💾 Save"
+            _dis = [c for c in _view_df.columns
+                    if c not in _edit_cols + [_act_col] or "Buy" in c or "P&L" in c or c in ("Hold (days)", "Status", "Ticker")]
+            _view_df = _view_df.copy()
+            _view_df[_act_col] = _view_df[_act_col].astype(object)
+            _view_df.loc[int(_editing_pos), _act_col] = "💾 Save"
+            _edited = st.data_editor(
+                _view_df,
+                width="stretch", hide_index=True,
+                num_rows="fixed",
+                disabled=[c for c in _view_df.columns if c not in _edit_cols + [_act_col]],
+                key=f"pf_sell_row_editor_{int(_editing_pos)}",
+                column_config={
+                    "Date": st.column_config.TextColumn("Date", help="YYYY-MM-DD HH:MM"),
+                    "Sell rate (₹)": st.column_config.NumberColumn("Sell rate (₹)", format="₹%.2f"),
+                    "Qty": st.column_config.NumberColumn("Qty", format="%d"),
+                    _act_col: st.column_config.ButtonColumn(_act_col, width="small"),
+                },
+            )
+            _erow = _ledger_df.iloc[int(_editing_pos)]
+            _ehist_idx = int(_erow["History Index"])
+            _erow_new = _edited.iloc[int(_editing_pos)]
+            _c1, _c2, _c3 = st.columns([1.1, 0.9, 4.2])
+            if _c1.button("💾 Save row", type="primary", key=f"pfr_save_{_ehist_idx}"):
+                _ok5, _msg5 = _apply_sell_edit(
+                    _ehist_idx, int(float(_erow_new["Qty"])),
+                    float(_erow_new["Sell rate (₹)"]),
+                    str(_erow_new["Date"]).strip(),
+                    str(_erow_new["Company"]).strip(),
                 )
-                if _changed:
-                    _changes.append({
-                        "hist_idx": int(_orig["History Index"]),
-                        "qty": int(float(_new["Qty"])),
-                        "price": float(_new["Sell rate (₹)"]),
-                        "when": str(_new["Date"]).strip(),
-                        "company": str(_new["Company"]).strip(),
-                    })
-            _ok4, _msg4 = _apply_sell_edits(_changes)
-            st.session_state.pop("pf_sell_editor", None)
-            st.session_state["_trade_flash"] = _msg4 if _ok4 else f"⚠ {_msg4}"
-            st.rerun(scope="app")
-        st.caption(
-            "Click a cell to edit it in place (Date / Company / Qty / Sell rate), "
-            "then click **💾 Save edits**. Buy rate / P&L / Hold are auto-calculated."
-        )
+                st.session_state.pf_sell_edit_pos = None
+                st.session_state["_trade_flash"] = _msg5 if _ok5 else f"⚠ {_msg5}"
+                st.rerun(scope="app")
+            if _c2.button("✕ Cancel", key=f"pfr_cancelrow_{_ehist_idx}"):
+                st.session_state.pf_sell_edit_pos = None
+                st.rerun(scope="app")
+            st.caption("✏️ This row is now editable — change Date / Company / Qty / Sell rate here, then click **💾 Save row**.")
+        else:
+            _view_df[_act_col] = "✏️ Edit"
+            _ledger_event = st.dataframe(
+                _view_df.style.format({
+                    "Buy rate (₹)": "₹{:,.2f}", "Sell rate (₹)": "₹{:,.2f}",
+                    "Realized P&L (₹)": "{:+,.2f}", "P&L %": "{:+.1f}%",
+                    "Qty": "{:,.0f}",
+                }, na_rep="—").map(_pos_green, subset=["Realized P&L (₹)", "P&L %"]),
+                width="stretch", hide_index=True,
+                column_config={_act_col: st.column_config.ButtonColumn(_act_col, width="small")},
+                on_select="rerun", selection_mode="single-row", key="pf_sell_table",
+                alt="Sell ledger with buy rate, sell rate, date and realized P&L",
+            )
+            _sell_sel = _ledger_event.get("selection", {}).get("rows") if _ledger_event else None
+            _sel_now = int(_sell_sel[0]) if _sell_sel else None
+            _sel_prev = st.session_state.get("pf_sell_sel_prev")
+            _is_new_click = _sel_now is not None and _sel_now != _sel_prev
+            st.session_state["pf_sell_sel_prev"] = _sel_now
+            if _is_new_click:
+                st.session_state.pf_edit_ticker = None
+                st.session_state.pop("pf_sell_table", None)
+                st.session_state.pf_sell_edit_pos = _sel_now
+                st.rerun(scope="app")
+            st.caption("✏️ Click **Edit** on a row — that row's cells become editable and a **💾 Save** button appears in the same Action column.")
         st.caption(
             f"Total booked: **₹{_ledger_realized:+,.2f}** · {len(_ledger_rows)} sell(s)"
             + (" · ⚠ The 'no matching Buy' row lost its Buy entry — "

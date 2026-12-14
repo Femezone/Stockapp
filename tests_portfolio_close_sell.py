@@ -328,15 +328,16 @@ class InlineGridTests(unittest.TestCase):
         self.assertEqual(g["st"].session_state["trade_history"][0]["Price"], 120.0)
 
     def test_source_same_table_inline_editor(self):
-        # User's exact ask (final): NO separate table/form/popup — edit
-        # happens inside the Sell History table cells themselves, Save
-        # button right under that same table.
+        # User's exact ask (final): NO separate table/form/popup — Edit/Save
+        # live in an Action column INSIDE the Sell History table itself.
+        # Edit click -> that row cells editable (data_editor) -> 💾 Save in
+        # the same Action column of that row.
         self.assertIn("st.data_editor(", SRC)
-        self.assertIn("pf_sell_editor", SRC)
-        self.assertIn("💾 Save edits", SRC)
-        self.assertIn('"History Index": None', SRC)  # hidden internal col
+        self.assertIn("pf_sell_edit_pos", SRC)
+        self.assertIn('"💾 Save"', SRC)
+        self.assertIn("💾 Save row", SRC)
         self.assertNotIn("pf_sell_inline_", SRC)
-        self.assertNotIn("pf_sell_edit_pos", SRC)
+        self.assertNotIn("💾 Save edits", SRC)  # old confusing bottom button gone
         self.assertIn("pfe_date_", SRC)  # holdings editor date fields kept
 
 
