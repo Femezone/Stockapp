@@ -4,7 +4,7 @@ import tomllib
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / ".streamlit" / "secrets.toml"
 DESTINATION = ROOT / ".streamlit" / "secrets.stockapp.toml"
 REDIRECT_URI = "http://localhost:8502/oauth2callback"

@@ -1503,6 +1503,8 @@ def portfolio_df(holdings):
             rows.append({
                 "Company": asset["name"], "Ticker": asset["ticker"],
                 "Shares": asset["shares"], "Average cost": asset["avg_cost"],
+                "Quantity in portfolio": asset["shares"],
+                "Invested amount": cost,
                 "Latest price": latest, "Day change %": change_pct,
                 "Week %": _wk_pf, "Month %": _mo_pf,
                 "Day P&L (₹)": day_change_val,
@@ -1515,6 +1517,8 @@ def portfolio_df(holdings):
             rows.append({
                 "Company": asset["name"], "Ticker": asset["ticker"],
                 "Shares": asset["shares"], "Average cost": asset["avg_cost"],
+                "Quantity in portfolio": asset["shares"],
+                "Invested amount": asset["shares"] * asset["avg_cost"],
                 "Latest price": np.nan, "Day change %": np.nan, "Week %": np.nan, "Month %": np.nan, "Day P&L (₹)": np.nan,
                 "Quote time": "Unavailable",
                 "Market value": np.nan, "Unrealized P&L": np.nan,
@@ -1750,6 +1754,35 @@ if not st.session_state.stock_logged_in:
 with _strip_col:
     render_market_snapshot_strip()
 
+def _repair_reversed_buy_sell_dates(hist):
+    """One-time repair: a Buy lot dated AFTER its matching Sell (e.g. a
+    matching Buy added later with a recent date) swaps Time with that Sell
+    when quantities match, so chronology and hold-days are correct."""
+    def _p(s):
+        try:
+            return datetime.strptime(str(s or ""), "%Y-%m-%d %H:%M")
+        except (TypeError, ValueError):
+            return None
+    from collections import defaultdict
+    buys, sells = defaultdict(list), defaultdict(list)
+    for i, e in enumerate(hist):
+        if e.get("Side") == "Buy":
+            buys[e.get("Ticker", "")].append(i)
+        elif e.get("Side") == "Sell":
+            sells[e.get("Ticker", "")].append(i)
+    changed = False
+    for tick, bidx in buys.items():
+        for bi, si in zip(bidx, sells.get(tick, [])):
+            b, s = hist[bi], hist[si]
+            bt, st_ = _p(b.get("Time")), _p(s.get("Time"))
+            if bt and st_ and bt > st_ and int(b.get("Quantity") or 0) == int(s.get("Quantity") or 0):
+                b["Time"], s["Time"] = s.get("Time", ""), b.get("Time", "")
+                changed = True
+    if changed:
+        hist.sort(key=lambda e: _p(e.get("Time")) or datetime.min, reverse=True)
+    return changed
+
+
 if st.session_state.stock_profile_loaded_for != st.session_state.stock_user_email:
     try:
         saved_profile = load_stock_profile(st.session_state.stock_user_email)
@@ -1788,6 +1821,12 @@ if st.session_state.stock_profile_loaded_for != st.session_state.stock_user_emai
     _sync_personal_watchlist()
     st.session_state.realized_pnl = realized_pnl
     st.session_state.trade_history = trade_history
+    # One-time date repair (reversed Buy/Sell dates from later repairs)
+    if _repair_reversed_buy_sell_dates(trade_history):
+        try:
+            persist_stock_profile()
+        except Exception:
+            pass
     st.session_state.ai_execution_log = ai_execution_log
     st.session_state.shadow_signals = shadow_signals
     st.session_state.stock_profile_loaded_for = st.session_state.stock_user_email
@@ -1962,98 +2001,121 @@ def _render_portfolio_ticker_editor():
                     st.rerun(scope="app")
                 else:
                     st.error(_msg)
+    # --- Entries ki list: har entry ek line; sirf chuni hui ka form khulta hai ---
+    _open_idx = st.session_state.get("pf_open_entry_idx")
+    # --- Entries: ek hi Excel jaisi table (har entry ek row, saare fields
+    # ek line me). Cell par double-click karke wahin badlo, phir ek hi
+    # 💾 Save dabao. Koi alag-alag form rows nahi, koi popup nahi. ---
+    _rows = []
     for _idx, _entry in _entries:
-        with st.container(border=True):
-            _hc1, _hc2 = st.columns([4, 1], gap="small", vertical_alignment="center")
-            with _hc1:
-                st.markdown(
-                    f"**{_entry.get('Side')} {_entry.get('Quantity')} × {_tick}** "
-                    f"@ ₹{float(_entry.get('Price') or 0):,.2f} · {_entry.get('Time', '')}"
-                )
-            with _hc2:
-                if st.button("Close", key=f"pf_close_{_idx}_{_tick}", width="stretch"):
-                    st.session_state.pf_edit_ticker = None
-                    st.rerun(scope="app")
-            # Date/time bhi edit ho sakta hai (galat sell date sudharne ke liye)
-            _edt = _parse_entry_time(_entry.get("Time"))
-            _edate = _edt.date() if _edt else datetime.now().date()
-            _ehour, _emin = (_edt.hour, _edt.minute) if _edt else (10, 0)
-            with st.form(f"pf_edit_form_{_idx}"):
-                _ec1, _ec2, _ec3, _ec4 = st.columns(4)
-                _nside = _ec1.selectbox("Action", ["Buy", "Sell"],
-                    index=0 if _entry.get("Side") == "Buy" else 1, key=f"pfe_side_{_idx}")
-                _nqty = _ec2.number_input("Shares", min_value=1, max_value=100000,
-                    value=int(_entry.get("Quantity") or 1), key=f"pfe_qty_{_idx}")
-                _nprice = _ec3.number_input("Price (₹)", min_value=0.01, step=0.05,
-                    value=float(_entry.get("Price") or 0.01), key=f"pfe_price_{_idx}")
-                _ncomp = _ec4.text_input("Company", value=str(_entry.get("Company", "")),
-                    key=f"pfe_comp_{_idx}")
-                _dc1, _dc2, _dc3 = st.columns([1.4, 1, 1])
-                _ndate = _dc1.date_input("Date", value=_edate, key=f"pfe_date_{_idx}")
-                _nhour = _dc2.number_input("Hour (IST)", min_value=0, max_value=23,
-                    value=_ehour, step=1, key=f"pfe_hour_{_idx}")
-                _nmin = _dc3.number_input("Minute", min_value=0, max_value=59,
-                    value=_emin, step=1, key=f"pfe_min_{_idx}")
-                _saved = st.form_submit_button("Save", type="primary")
-            if _saved:
-                _old_entry = dict(_hist[_idx])
-                _new_time = f"{_ndate.strftime('%Y-%m-%d')} {int(_nhour):02d}:{int(_nmin):02d}"
-                _hist[_idx] = {**_entry, "Side": _nside, "Quantity": int(_nqty),
-                               "Price": float(_nprice), "Company": _ncomp.strip(),
-                               "Time": _new_time}
-                # Re-sort newest-first by Time so chronological replay stays
-                # correct after a date edit. _idx changes after sort, so
-                # delete-confirm shows the same entry via pf_del_pending idx
-                # only within this run (rerun on save anyway).
-                _hist.sort(key=lambda e: _parse_entry_time(e.get("Time")) or datetime.min,
-                           reverse=True)
-                _holdings, _realized, _error = _recompute_portfolio_from_history()
-                if _error:
-                    # Roll back: never leave a broken entry in the history.
-                    _hist[_idx] = _old_entry
-                    st.error(_error + " The entry was left unchanged.")
+        _edt = _parse_entry_time(_entry.get("Time"))
+        _rows.append({
+            "Action": _entry.get("Side", ""),
+            "Shares": int(_entry.get("Quantity") or 1),
+            "Price": float(_entry.get("Price") or 0.01),
+            "Date": _edt.strftime("%Y-%m-%d") if _edt else datetime.now().strftime("%Y-%m-%d"),
+            "Time": _edt.strftime("%H:%M") if _edt else "10:00",
+            "Company": str(_entry.get("Company", "") or ""),
+        })
+    _entries_df = pd.DataFrame(_rows)
+    _hdr_col, _save_col = st.columns([4, 1.4], gap="small", vertical_alignment="bottom")
+    with _hdr_col:
+        st.caption("Double-click a cell to edit · Action / Shares / Price / Date / Time / Company")
+    _save_clicked = False
+    with _save_col:
+        if st.button("💾 Save all changes", key=f"pf_entries_save_all_{_tick}", type="primary", width="stretch"):
+            _save_clicked = True
+
+    _prev_entries_state = st.session_state.get(f"pf_entries_excel_{_tick}") or {}
+    _edited_rows_e = (_prev_entries_state.get("edited_rows") or {}) if isinstance(_prev_entries_state, dict) else {}
+    _edited_df = st.data_editor(
+        _entries_df,
+        width="stretch", hide_index=True,
+        num_rows="fixed",
+        key=f"pf_entries_excel_{_tick}",
+        column_config={
+            "Action": st.column_config.SelectboxColumn("Action", options=["Buy", "Sell"], required=True),
+            "Shares": st.column_config.NumberColumn("Shares", min_value=1, step=1, format="%d"),
+            "Price": st.column_config.NumberColumn("Price (₹)", min_value=0.01, step=0.05, format="₹%.2f"),
+            "Date": st.column_config.TextColumn("Date", help="YYYY-MM-DD"),
+            "Time": st.column_config.TextColumn("Time", help="HH:MM"),
+            "Company": st.column_config.TextColumn("Company"),
+        },
+    )
+    if _save_clicked:
+        _changed_any = False
+        _save_error = ""
+        _snapshot = [dict(e) for e in _hist]
+        try:
+            for _rkey, _cells in ((_edited_rows_e or {}).items() if isinstance(_edited_rows_e, dict) else []):
+                if not isinstance(_cells, dict) or not _cells:
+                    continue
+                _pos = int(_rkey)
+                if not (0 <= _pos < len(_entries)):
+                    continue
+                _hidx, _old = _entries[_pos]
+                _new = _edited_df.iloc[_pos]
+                _when = f"{str(_new['Date']).strip()} {str(_new['Time']).strip()}"[:16]
+                if len(_when) == 13:
+                    _when += ":00"
+                if _parse_entry_time(_when) is None:
+                    raise ValueError(f"Row {_pos + 1}: date/time sahi nahi hai (YYYY-MM-DD HH:MM use karo).")
+                _hist[_hidx] = {**_old, "Side": str(_new["Action"]), "Quantity": int(_new["Shares"]),
+                                "Price": float(_new["Price"]), "Company": str(_new["Company"]).strip(),
+                                "Time": _when}
+                _changed_any = True
+        except Exception as _ex:
+            _save_error = str(_ex)
+            st.session_state.trade_history = _snapshot
+            _hist = st.session_state.trade_history
+        if _save_error:
+            st.error(_save_error + " Kuch bhi save nahi hua.")
+        elif not _changed_any:
+            st.warning("No changes found — pehle kisi cell ko badlo, phir 💾 Save dabao.")
+        else:
+            _hist_sorted = sorted(_hist, key=lambda e: _parse_entry_time(e.get("Time")) or datetime.min, reverse=True)
+            st.session_state.trade_history = _hist_sorted
+            _hist = st.session_state.trade_history
+            _holdings, _realized, _error = _recompute_portfolio_from_history()
+            if _error:
+                st.session_state.trade_history = _snapshot
+                _hist = st.session_state.trade_history
+                st.error(_error + " Kuch bhi save nahi hua.")
+            else:
+                st.session_state.custom_holdings = _holdings
+                st.session_state.realized_pnl = _realized
+                try:
+                    persist_stock_profile()
+                except (sqlite3.Error, OSError) as exc:
+                    print(f"Stock profile save error: {type(exc).__name__}")
+                    st.error("Saved in this session, but could not be saved to account. Please retry.")
                 else:
-                    st.session_state.custom_holdings = _holdings
-                    st.session_state.realized_pnl = _realized
-                    try:
-                        persist_stock_profile()
-                    except (sqlite3.Error, OSError) as exc:
-                        print(f"Stock profile save error: {type(exc).__name__}")
-                        st.error("Updated in this session, but could not be saved. Please retry.")
-                    else:
-                        st.success("Saved. Portfolio recalculated.")
-                        st.rerun(scope="app")
-            _confirming = st.session_state.get("pf_del_pending") == _idx
-            if _confirming:
-                _dc1, _dc2, _dc3 = st.columns([2, 1, 1], gap="small", vertical_alignment="center")
-                with _dc1:
-                    st.markdown("<span style='color:#dc2626;font-weight:700'>Delete this entry?</span>", unsafe_allow_html=True)
-                with _dc2:
-                    if st.button("Yes, delete", key=f"pf_del_yes_{_idx}", type="primary", width="stretch"):
-                        _removed = _hist.pop(_idx)
-                        st.session_state.pf_del_pending = None
-                        _holdings, _realized, _error = _recompute_portfolio_from_history()
-                        if _error:
-                            _hist.insert(_idx, _removed)  # rollback
-                            st.error(_error + " The entry was not deleted.")
-                        else:
-                            st.session_state.custom_holdings = _holdings
-                            st.session_state.realized_pnl = _realized
-                            try:
-                                persist_stock_profile()
-                            except (sqlite3.Error, OSError) as exc:
-                                print(f"Stock profile save error: {type(exc).__name__}")
-                                st.error("Deleted in this session, but could not be saved. Please retry.")
-                            else:
-                                st.success("Entry deleted. Portfolio recalculated.")
-                                st.rerun(scope="app")
-                with _dc3:
-                    if st.button("Cancel", key=f"pf_del_no_{_idx}", width="stretch"):
-                        st.session_state.pf_del_pending = None
-                        st.rerun(scope="app")
-            elif st.button("Delete entry", key=f"pf_del_{_idx}_{_tick}", width="stretch"):
-                st.session_state.pf_del_pending = _idx
-                st.rerun(scope="app")
+                    st.session_state.pop(f"pf_entries_excel_{_tick}", None)
+                    st.success("Saved. Portfolio recalculated.")
+                    st.rerun(scope="app")
+
+    # Galat entry undo: row chuno -> Delete (holdings/P&L auto-fix)
+    _edel_col, _edel_btn = st.columns([3, 1.4], gap="small", vertical_alignment="bottom")
+    _edel_pick = _edel_col.selectbox(
+        "Remove an entry",
+        [""] + [f"#{_i + 1} · {_e.get('Side','')} {_e.get('Quantity','')} × {_tick} @ ₹{float(_e.get('Price') or 0):,.2f} · {_e.get('Time','')}" for _i, (_ix, _e) in enumerate(_entries)],
+        key="pf_entry_del_pick",
+    )
+    if _edel_pick and _edel_btn.button("🗑 Delete entry", key="pf_entry_del_btn", type="primary", width="stretch"):
+        _del_pos = int(_edel_pick.split("·")[0].replace("#", "").strip()) - 1
+        _orig_del_idx = _entries[_del_pos][0]
+        _okd, _msgd = _delete_history_entry(int(_orig_del_idx))
+        st.session_state.pop(f"pf_entries_excel_{_tick}", None)
+        st.session_state.pop("pf_entry_del_pick", None)
+        st.session_state["_trade_flash"] = _msgd if _okd else f"⚠ {_msgd}"
+        st.rerun(scope="app")
+
+    # Panel band karna ho to is ek button se
+    if st.button("✕ Close editor", key="pf_editor_close", width="stretch"):
+        st.session_state.pf_edit_ticker = None
+        st.session_state.pf_del_pending = None
+        st.session_state["pf_edit_pick"] = ""
+        st.rerun(scope="app")
 
 
 if selected_section == "Portfolio":
@@ -2803,11 +2865,186 @@ def _recompute_portfolio_from_history():
     return holdings, realized_total, ""
 
 
+def _apply_inline_qty_cost(ticker, new_shares, new_avg):
+    """Inline row edit save: holding ke Shares + Average cost badlo.
+
+    trade_history ke Buy entries ko proportionally scale karta hai taaki
+    total cost (qty x avg) naya ho jaye aur chronological rebuild
+    (_recompute_portfolio_from_history) sahi holding banaye. Agar Buy
+    entries ka total qty naye target se kam hai, ek synthetic Buy entry
+    difference ke liye add hoti hai (sabse recent Buy ke baad, taaki
+    Sell ledger FIFO match na toote). Returns (ok, message)."""
+    try:
+        new_shares = int(new_shares)
+        new_avg = float(new_avg)
+    except (TypeError, ValueError):
+        return False, "Qty/Cost sahi nahi hai."
+    if new_shares <= 0 or new_avg <= 0:
+        return False, "Qty aur Average cost zero se zyada hona chahiye."
+    hist = st.session_state.trade_history
+    holding = next((h for h in st.session_state.custom_holdings
+                    if h.get("ticker") == ticker), None)
+    if holding is None:
+        return False, f"{ticker} holding nahi mili."
+    old_shares = int(holding.get("shares", 0) or 0)
+    old_cost_total = old_shares * float(holding.get("avg_cost") or 0)
+    new_cost_total = new_shares * new_avg
+    if new_shares == old_shares and abs(new_cost_total - old_cost_total) < 0.01:
+        return True, "Koi change nahi."
+    buy_idx = [i for i, e in enumerate(hist)
+               if e.get("Ticker") == ticker and e.get("Side") == "Buy"]
+    total_buy_qty = sum(int(hist[i].get("Quantity") or 0) for i in buy_idx)
+    snapshot = [dict(e) for e in hist]
+    if buy_idx and total_buy_qty > 0:
+        factor_qty = new_shares / total_buy_qty
+        factor_price = (new_cost_total / old_cost_total) if old_cost_total > 0 else 1.0
+        remaining = new_shares
+        for pos, i in enumerate(buy_idx):
+            _q = int(hist[i].get("Quantity") or 0)
+            _p = float(hist[i].get("Price") or 0)
+            if pos == len(buy_idx) - 1:
+                _new_q = remaining
+            else:
+                _new_q = max(0, min(remaining, int(round(_q * factor_qty))))
+            remaining -= _new_q
+            hist[i]["Quantity"] = int(_new_q)
+            hist[i]["Price"] = round(_p * factor_price, 2) if _p > 0 else _p
+        if remaining > 0:
+            _last = hist[buy_idx[-1]]
+            _synth = dict(_last)
+            _synth["Quantity"] = int(remaining)
+            _synth["Price"] = round(new_avg, 2)
+            hist.insert(buy_idx[-1] + 1, _synth)
+    elif new_shares > 0:
+        hist.insert(0, {
+            "Time": datetime.now().strftime("%Y-%m-%d %H:%M"), "Side": "Buy",
+            "Ticker": ticker, "Quantity": int(new_shares),
+            "Price": round(new_avg, 2),
+            "Company": holding.get("name", ticker)})
+    # Entries newer-first rakho (purana convention) phir chronological rebuild
+    def _sortkey(e):
+        return _parse_entry_time(e.get("Time")) or datetime.max
+    st.session_state.trade_history = sorted(hist, key=_sortkey, reverse=True)
+    _holdings, _realized, _error = _recompute_portfolio_from_history()
+    if _error or _holdings is None:
+        st.session_state.trade_history = snapshot
+        return False, _error or "Rebuild fail — kuch save nahi hua."
+    # Sirf isi ticker ki holding naye values par set karo (baki tickers rebuild se)
+    _mine = next((h for h in _holdings if h.get("ticker") == ticker), None)
+    if _mine is None:
+        if new_shares > 0:
+            st.session_state.trade_history = snapshot
+            return False, "Rebuild ke baad holding gayab ho gayi — kuch save nahi hua."
+    else:
+        _mine["shares"] = int(new_shares)
+        _mine["avg_cost"] = round(new_avg, 2)
+    st.session_state.custom_holdings = _holdings
+    st.session_state.realized_pnl = _realized
+    try:
+        persist_stock_profile()
+    except (sqlite3.Error, OSError):
+        return False, "Saved in this session, but could not be saved to account. Please retry."
+    return True, f"✅ {ticker} updated: {new_shares} shares @ ₹{new_avg:,.2f}."
+
+
+
 def _parse_entry_time(s):
     try:
         return datetime.strptime(str(s or ""), "%Y-%m-%d %H:%M")
     except (TypeError, ValueError):
         return None
+
+def _book_sell_at_latest(ticker, qty, latest_price):
+    """Sell Qty > 0 par Latest price (ya avg fallback) par sell book karo.
+    Returns (ok, message). _close_position jaisa hi path."""
+    holding = next((h for h in st.session_state.custom_holdings
+                    if h.get("ticker") == ticker), None)
+    if holding is None:
+        return False, f"{ticker} holding nahi mili."
+    qty = int(qty)
+    if qty <= 0:
+        return False, "Sell quantity zero se zyada hona chahiye."
+    if qty > int(holding.get("shares", 0)):
+        return False, f"Sell quantity ({qty}) exceeds held shares ({holding.get('shares')})."
+    try:
+        price = float(latest_price)
+    except (TypeError, ValueError):
+        price = 0.0
+    if not price or (isinstance(price, float) and pd.isna(price)):
+        price = float(holding.get("avg_cost") or 0.01)
+    updated, realized, error = apply_portfolio_trade(
+        st.session_state.custom_holdings, ticker,
+        holding.get("name", ticker), qty, float(price), "Sell")
+    if error:
+        return False, error
+    st.session_state.custom_holdings = updated
+    st.session_state.realized_pnl = float(
+        st.session_state.get("realized_pnl", 0.0)) + realized
+    st.session_state.trade_history.insert(0, {
+        "Time": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "Side": "Sell", "Ticker": ticker, "Quantity": qty,
+        "Price": float(price), "Realized P&L": realized,
+        "Company": holding.get("name", ""),
+    })
+    try:
+        persist_stock_profile()
+    except (sqlite3.Error, OSError):
+        return False, "Sold in this session, but could not be saved. Please retry."
+    return True, (f"✅ Sold {qty} × {ticker} @ ₹{float(price):,.2f} "
+                  f"(realized ₹{realized:+,.2f}).")
+
+
+
+@st.dialog("Sell Stock")
+def _sell_stock_dialog():
+    """Sell modal: sirf Quantity + Sell Price. pf_sell_ticker se holding
+    uthata hai; Book sell par apply_portfolio_trade + history insert."""
+    _tick = st.session_state.get("pf_sell_ticker")
+    _hold = next((h for h in st.session_state.custom_holdings
+                  if h.get("ticker") == _tick), None) if _tick else None
+    if _hold is None or int(_hold.get("shares", 0)) <= 0:
+        st.caption("No holding selected.")
+        return
+    st.markdown(
+        f"**{_tick}** · held: {int(_hold['shares'])} shares · "
+        f"avg cost ₹{float(_hold.get('avg_cost') or 0):,.2f}")
+    _dq = st.number_input("Quantity", min_value=1,
+                          max_value=int(_hold["shares"]),
+                          value=int(_hold["shares"]), step=1,
+                          key=f"pf_dlg_qty_{_tick}")
+    _dp = st.number_input("Sell Price (₹)", min_value=0.01, step=0.05,
+                          value=float(_hold.get("avg_cost") or 0.01),
+                          key=f"pf_dlg_price_{_tick}")
+    if st.button("💰 Book sell", key="pf_dlg_book", type="primary",
+                 width="stretch"):
+        _upd, _real, _err = apply_portfolio_trade(
+            st.session_state.custom_holdings, _tick,
+            _hold.get("name", _tick), int(_dq), float(_dp), "Sell")
+        if _err:
+            st.error(_err)
+        else:
+            st.session_state.custom_holdings = _upd
+            st.session_state.realized_pnl = (
+                float(st.session_state.get("realized_pnl", 0.0)) + _real)
+            st.session_state.trade_history.insert(0, {
+                "Time": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                "Side": "Sell", "Ticker": _tick,
+                "Quantity": int(_dq), "Price": float(_dp),
+                "Realized P&L": _real, "Company": _hold.get("name", ""),
+            })
+            try:
+                persist_stock_profile()
+            except (sqlite3.Error, OSError):
+                st.error("Sold in this session, but could not be saved. Please retry.")
+            else:
+                st.session_state["pf_sell_ticker"] = None
+                st.session_state.pop("pf_dlg_qty_" + _tick, None)
+                st.session_state.pop("pf_dlg_price_" + _tick, None)
+                st.session_state["_trade_flash"] = (
+                    f"✅ Sold {int(_dq)} × {_tick} @ ₹{float(_dp):,.2f} "
+                    f"(realized ₹{_real:+,.2f}).")
+                st.rerun(scope="app")
+
 
 
 def _sell_ledger_rows():
@@ -2903,6 +3140,54 @@ def _sell_ledger_rows():
             })
     rows.reverse()  # newest first
     return rows
+
+
+def _delete_ticker_holding(ticker):
+    """Ek ticker ki saari entries (Buy+Sell) trade_history se hatao aur
+    holdings/P&L dobara calculate karo. Row Delete button ke liye."""
+    hist = st.session_state.trade_history
+    before = len(hist)
+    removed = [e for e in hist if e.get("Ticker") == ticker]
+    if not removed:
+        return False, f"{ticker} ki koi entry nahi mili."
+    st.session_state.trade_history = [e for e in hist if e.get("Ticker") != ticker]
+    holdings, realized, error = _recompute_portfolio_from_history()
+    if error:
+        st.session_state.trade_history = hist  # rollback
+        return False, error + " Kuch bhi delete nahi hua."
+    st.session_state.custom_holdings = holdings
+    st.session_state.realized_pnl = realized
+    try:
+        persist_stock_profile()
+    except (sqlite3.Error, OSError) as exc:
+        print(f"Stock profile save error: {type(exc).__name__}")
+        return False, "Deleted in this session, but could not be saved. Please retry."
+    return True, (f"✅ Deleted {ticker} ({len(removed)} entries removed, "
+                  f"holdings/P&L recalculated).")
+
+
+def _delete_history_entry(hist_idx):
+    """trade_history se ek entry (galti se bani Sell/Buy) hatao aur
+    holdings/P&L dobara calculate karo. Galat sell undo karne ke liye."""
+    hist = st.session_state.trade_history
+    if hist_idx is None or not (0 <= int(hist_idx) < len(hist)):
+        return False, "Entry not found (stale index) — refresh the page and try again."
+    removed = hist.pop(int(hist_idx))
+    holdings, realized, error = _recompute_portfolio_from_history()
+    if error:
+        hist.insert(int(hist_idx), removed)  # rollback
+        return False, error + " The entry was not deleted."
+    st.session_state.custom_holdings = holdings
+    st.session_state.realized_pnl = realized
+    try:
+        persist_stock_profile()
+    except (sqlite3.Error, OSError) as exc:
+        print(f"Stock profile save error: {type(exc).__name__}")
+        return False, "Deleted in this session, but could not be saved. Please retry."
+    return True, (f"✅ Deleted {removed.get('Side','')} "
+                  f"{removed.get('Quantity','')} × {removed.get('Ticker','')} "
+                  f"@ ₹{float(removed.get('Price') or 0):,.2f}. "
+                  f"Holdings/P&L dobara calculate ho gaye.")
 
 
 def _apply_sell_edit(hist_idx, qty, price, when_str, company=""):
@@ -3074,11 +3359,8 @@ def render_portfolio():
     _shown_realized = float(st.session_state.get("realized_pnl", 0.0) or 0.0)
     if abs(_shown_realized) < 0.005 and _ledger_realized:
         _shown_realized = _ledger_realized
-    _disp_col1, _disp_col2, _disp_col3 = st.columns(3)
-    _disp_col1.metric("Realized P&L (booked)", f"₹{_shown_realized:+,.2f}",
-                      f"{len(_ledger_rows)} sell(s) recorded")
-    _disp_col2.metric("Sells recorded", str(len(_ledger_rows)))
-    _disp_col3.metric("Open positions", str(len(st.session_state.custom_holdings)))
+    # (Sirf neeche wali ek metrics row dikhti hai — upar wali duplicate
+    # Realized P&L / Positions row hata di gayi hai.)
     if holdings_df.empty:
         st.info("No open positions yet. Search and record a Buy — "
                 "stocks sold earlier will appear in Sell History below.")
@@ -3097,7 +3379,8 @@ def render_portfolio():
             f"{day_pnl_pct:+.2f}% today",
             delta_color="normal" if day_pnl >= 0 else "inverse",
         )
-        col4.metric("Realized P&L", f"₹{st.session_state.realized_pnl:,.2f}")
+        col4.metric("Realized P&L", f"₹{st.session_state.realized_pnl:,.2f}",
+                    f"{len(_ledger_rows)} sell(s) booked")
         col5.metric("Positions", str(len(holdings_df)))
 
         def _pos_green(v):
@@ -3116,146 +3399,226 @@ def render_portfolio():
                 return [_pos_green(v) for v in s]
             return _pos_green(s)
 
-        # Pehle jaisa compact dataframe — saare purane columns + aakhir me Edit button column
-        _pf_view = holdings_df.copy()
-        _pf_view["Edit"] = "Edit"
-        styled = _pf_view.style.format({
-            "Average cost": "₹{:,.2f}", "Latest price": "₹{:,.2f}",
-            "Day change %": "{:+.2f}%", "Week %": "{:+.2f}%", "Month %": "{:+.2f}%", "Day P&L (₹)": "{:+,.2f}",
-            "Market value": "₹{:,.2f}",
-            "Unrealized P&L": "{:+,.2f}", "Return %": "{:+.2f}%",
-        }, na_rep="N/A")
-        for _col in ("Day change %", "Week %", "Month %", "Day P&L (₹)", "Unrealized P&L", "Return %"):
-            if _col in _pf_view.columns:
-                styled = styled.map(_styled_highlight, subset=[_col])
-        _pf_event = st.dataframe(
-            styled,
-            width="stretch", hide_index=True,
-            alt="Portfolio positions with latest prices and returns",
-            column_config={"Edit": st.column_config.ButtonColumn("Edit", width="small")},
-            on_select="rerun",
-            selection_mode="single-row",
-            key="pf_table",
+        # Compact font dono editors ke liye (canvas inherit karta hai)
+        st.markdown(
+            """
+            <style>
+            .st-key-pf_portfolio_editor,
+            .st-key-pf_sell_excel_editor {
+                font-size: 10px !important;
+            }
+            .st-key-pf_portfolio_editor [data-testid="stDataFrame"],
+            .st-key-pf_sell_excel_editor [data-testid="stDataFrame"] {
+                font-size: 10px !important;
+            }
+            .st-key-pf_portfolio_save_all button,
+            .st-key-pf_sell_save_all button {
+                min-height: 28px !important;
+                padding: 2px 12px !important;
+                font-size: 13px !important;
+            }
+            </style>
+            """,
+            unsafe_allow_html=True,
         )
-        _pf_sel = _pf_event.get("selection", {}).get("rows") if _pf_event else None
-        if _pf_sel:
-            _sel_tick = holdings_df.iloc[int(_pf_sel[0])]["Ticker"]
-            if st.session_state.get("pf_edit_ticker") != _sel_tick:
-                st.session_state.pf_edit_ticker = _sel_tick
-                st.session_state.pf_del_pending = None
-                st.rerun(scope="app")
-        # NOTE: selection cleared -> editor stays open on purpose. The old
-        # behaviour cleared pf_edit_ticker here, which made the Edit panel
-        # vanish on the next fragment rerun ("Close button not working").
-        # Only the panel's own Close button (or a successful save/delete)
-        # closes it now.
+
+        # Native st.data_editor table: saare 16 data columns + Sell Qty +
+        # 🗑️ checkbox. Shares/Average cost double-click se inline edit,
+        # Sell Qty > 0 = Latest price par sell, 🗑️ checked = delete.
+        # Ek hi 💾 Save button (Sell History wala pattern) — koi external
+        # box/dropdown nahi. width="stretch" = naya naam use_container_width
+        # ka; height=500 se vertical scroll + sticky header milta hai.
+        # Ticker (=Company naam ka code) aur Quantity in portfolio
+        # (=Shares ki copy) duplicate the — display se hata diye, data
+        # holdings_df me waise hi hai (save logic use karti hai).
+        _pf_view = holdings_df.drop(
+            columns=[c for c in ("Ticker", "Quantity in portfolio")
+                     if c in holdings_df.columns]).copy()
+        _pf_view["Sell Qty"] = 0
+        _pf_view["🗑️"] = False
+        _pf_key = "pf_portfolio_editor"
+        _prev_pf_state = st.session_state.get(_pf_key) or {}
+        _pf_edited_rows = (_prev_pf_state.get("edited_rows") or {}) if isinstance(_prev_pf_state, dict) else {}
+
+        _pf_hdr, _pf_save = st.columns([6, 0.8], gap="small", vertical_alignment="bottom")
+        with _pf_hdr:
+            st.caption("Double-click Shares / Average cost to edit · Sell Qty > 0 = sell at Latest price · 🗑️ = delete row")
+        _pf_save_clicked = False
+        with _pf_save:
+            if st.button("💾 Save", key="pf_portfolio_save_all", type="primary"):
+                _pf_save_clicked = True
+
+        _pf_enabled = ["Shares", "Average cost", "Sell Qty", "🗑️"]
+        _pf_height = int(min(45 + 10 * 24, 45 + len(_pf_view) * 24))  # ~10 rows visible, baaki scroll
+        _pf_edited = st.data_editor(
+            _pf_view,
+            width="stretch", height=_pf_height, hide_index=True,
+            num_rows="fixed",
+            disabled=[c for c in _pf_view.columns if c not in _pf_enabled],
+            key=_pf_key,
+            column_config={
+                "Company": st.column_config.TextColumn("Company", width=150, help="Company — lambe naam par hover karo"),
+                "Shares": st.column_config.NumberColumn("Shares", width=66, min_value=1, step=1, format="%d", help="Double-click to edit"),
+                "Average cost": st.column_config.NumberColumn("Avg cost", width=96, min_value=0.01, step=0.05, format="₹%.2f", help="Average cost — double-click to edit"),
+                "Invested amount": st.column_config.NumberColumn("Invested", width=92, format="₹%.2f"),
+                "Latest price": st.column_config.NumberColumn("Latest", width=86, format="₹%.2f", help="Latest price"),
+                "Day change %": st.column_config.NumberColumn("Day %", width=64, format="%+.2f%%"),
+                "Week %": st.column_config.NumberColumn("Week %", width=64, format="%+.2f%%"),
+                "Month %": st.column_config.NumberColumn("Month %", width=68, format="%+.2f%%"),
+                "Day P&L (₹)": st.column_config.NumberColumn("Day P&L", width=92, format="₹%+.2f", help="Day P&L (₹)"),
+                "Quote time": st.column_config.TextColumn("Quote time", width=118),
+                "Market value": st.column_config.NumberColumn("Mkt value", width=94, format="₹%.2f", help="Market value"),
+                "Unrealized P&L": st.column_config.NumberColumn("Unrealized", width=98, format="₹%+.2f", help="Unrealized P&L"),
+                "Return %": st.column_config.NumberColumn("Return %", width=70, format="%+.2f%%"),
+                "Technical view": st.column_config.TextColumn("Technical view", width=128),
+                "Sell Qty": st.column_config.NumberColumn("Sell Qty", width=68, min_value=0, step=1, format="%d", help="> 0 = sell this many at Latest price"),
+                "🗑️": st.column_config.CheckboxColumn("🗑️", width=46, help="Check = delete this holding row"),
+            },
+        )
+
+        if _pf_save_clicked:
+            _msgs = []
+            _any = False
+            for _rkey, _cells in ((_pf_edited_rows or {}).items() if isinstance(_pf_edited_rows, dict) else []):
+                if not isinstance(_cells, dict) or not _cells:
+                    continue
+                _pos = int(_rkey)
+                if not (0 <= _pos < len(_pf_view)):
+                    continue
+                _tick_s = str(holdings_df.iloc[_pos]["Ticker"])
+                _new_row = _pf_edited.iloc[_pos]
+                # 1) Delete checkbox sabse pehle (row gayab ho jayegi)
+                if _cells.get("🗑️"):
+                    _okd2, _msgd2 = _delete_ticker_holding(_tick_s)
+                    _msgs.append(_msgd2 if _okd2 else f"⚠ {_msgd2}")
+                    _any = True
+                    continue
+                # 2) Shares / Average cost inline edit
+                if "Shares" in _cells or "Average cost" in _cells:
+                    _ok_s, _msg_s = _apply_inline_qty_cost(
+                        _tick_s, int(float(_new_row["Shares"])),
+                        float(_new_row["Average cost"]))
+                    _msgs.append(_msg_s if _ok_s else f"⚠ {_msg_s}")
+                    _any = True
+                # 3) Sell Qty > 0 -> Latest price par sell
+                _sqty = _cells.get("Sell Qty")
+                if _sqty is not None and int(float(_sqty)) > 0:
+                    _ok_q, _msg_q = _book_sell_at_latest(
+                        _tick_s, int(float(_sqty)),
+                        holdings_df.iloc[_pos].get("Latest price"))
+                    _msgs.append(_msg_q if _ok_q else f"⚠ {_msg_q}")
+                    _any = True
+            st.session_state.pop(_pf_key, None)
+            st.session_state["editing_ticker"] = None
+            st.session_state.pop("pf_del_ticker", None)
+            st.session_state["_trade_flash"] = (
+                " · ".join(_msgs) if _any else
+                "No changes found — edit a cell or tick 🗑️ first, then Save.")
+            st.rerun(scope="app")
+
     # ---- Sell History: har sell ka record (date/qty/rate/P&L/hold) ----
     # User asked for this explicitly: after selling, which stock was sold at
     # what rate/date and how much P&L was booked must stay visible so the
     # trading style can be tracked.
     st.markdown("#### 💰 Sell History — booked trades")
     if _ledger_rows:
-        # USER'S EXACT ASK (final): koi alag table/form/popup NAHI. Edit aur
-        # Save, INHI table ke andar ek alag "Action" column mein honge.
-        #  • Sadharan mode: har row mein ✏️ Edit button.
-        #  • Edit dabane par USI row ke cells (Date/Company/Qty/Sell rate)
-        #    editable ho jate hain aur Action column mein 💾 Save + ✕ Cancel
-        #    aa jata hai — wahi dabayein, row save. Koi confusing neeche-wala
-        #    bada Save/Cancel button nahi.
-        # Buy rate / Buy date / P&L / Hold / Status read-only hain kyunki
-        # woh matched Buy entry se FIFO auto-compute hote hain.
+        # Single table, single save path:
+        #  • Cells are editable right in this grid (hover/click a cell).
+        #  • The ONLY save control is the 💾 Save button in the Action
+        #    column of that same row. No buttons below the table at all.
+        # ButtonColumn clicks arrive as an "edited_rows" entry for the
+        # Action column in widget state — we read the previous state BEFORE
+        # rendering so the just-edited cell values are saved.
+        # Edit/Save INSIDE this table only (no buttons below it):
+        #  • Normal: every row shows ✏️ Edit in the Action column.
+        #  • Click Edit -> only that row becomes editable in the grid below
+        #    (compact single table) and its Action cell becomes 💾 Save.
+        #  • Click 💾 Save (in-cell button) -> that row is saved. No Cancel,
+        #    no separate form, no popup.
+        # NOTE: do NOT touch pf_edit_ticker here — that is the Portfolio
+        # holdings editor state; clearing it here instantly closed that
+        # editor ("Portfolio Edit button not working").
+        # Excel-jaisa inline editing (koi popup nahi): poori table yahin
+        # editable hai — Date/Company/Qty/Sell rate cell par double-click
+        # karke wahin likho, phir ek hi 💾 Save button dabao. (Grid ke
+        # andar ButtonColumn ka click Streamlit me server tak pahunchta
+        # hi nahi, isiliye Save grid ke bahar ek asli button hai.)
         _ledger_df = pd.DataFrame(_ledger_rows)
-        _editing_pos = st.session_state.get("pf_sell_edit_pos")
-        _act_col = "Action"
+        _edit_cols = ["Date", "Company", "Qty", "Sell rate (₹)", "🗑️"]
         _view_df = _ledger_df.drop(columns=["History Index"]).copy()
-        _view_df[_act_col] = "✏️ Edit"
-        _edit_cols = ["Date", "Company", "Qty", "Sell rate (₹)"]
-        if _editing_pos is not None and 0 <= int(_editing_pos) < len(_view_df):
-            _view_df.loc[int(_editing_pos), _act_col] = "💾 Save"
-            _dis = [c for c in _view_df.columns
-                    if c not in _edit_cols + [_act_col] or "Buy" in c or "P&L" in c or c in ("Hold (days)", "Status", "Ticker")]
-            _view_df = _view_df.copy()
-            _view_df[_act_col] = _view_df[_act_col].astype(object)
-            _view_df.loc[int(_editing_pos), _act_col] = "💾 Save"
-            _edited = st.data_editor(
-                _view_df,
-                width="stretch", hide_index=True,
-                num_rows="fixed",
-                disabled=[c for c in _view_df.columns if c not in _edit_cols + [_act_col]],
-                key=f"pf_sell_row_editor_{int(_editing_pos)}",
-                column_config={
-                    "Date": st.column_config.TextColumn("Date", help="YYYY-MM-DD HH:MM"),
-                    "Sell rate (₹)": st.column_config.NumberColumn("Sell rate (₹)", format="₹%.2f"),
-                    "Qty": st.column_config.NumberColumn("Qty", format="%d"),
-                    _act_col: st.column_config.ButtonColumn(_act_col, width="small"),
-                },
-            )
-            _erow = _ledger_df.iloc[int(_editing_pos)]
-            _ehist_idx = int(_erow["History Index"])
-            _erow_new = _edited.iloc[int(_editing_pos)]
-            _c1, _c2, _c3 = st.columns([1.1, 0.9, 4.2])
-            if _c1.button("💾 Save row", type="primary", key=f"pfr_save_{_ehist_idx}"):
-                _ok5, _msg5 = _apply_sell_edit(
-                    _ehist_idx, int(float(_erow_new["Qty"])),
-                    float(_erow_new["Sell rate (₹)"]),
-                    str(_erow_new["Date"]).strip(),
-                    str(_erow_new["Company"]).strip(),
-                )
-                st.session_state.pf_sell_edit_pos = None
-                st.session_state["_trade_flash"] = _msg5 if _ok5 else f"⚠ {_msg5}"
+        _view_df["🗑️"] = False
+        _sell_widget_key = "pf_sell_excel_editor"
+        _prev_sell_state = st.session_state.get(_sell_widget_key) or {}
+        _edited_rows = (_prev_sell_state.get("edited_rows") or {}) if isinstance(_prev_sell_state, dict) else {}
+
+        _hdr_col, _save_col = st.columns([6, 0.8], gap="small", vertical_alignment="bottom")
+        with _hdr_col:
+            st.caption("Double-click a cell to edit · Date / Company / Qty / Sell rate · tick 🗑️ to delete")
+        _save_clicked = False
+        with _save_col:
+            if st.button("💾 Save", key="pf_sell_save_all", type="primary"):
+                _save_clicked = True
+
+        _sell_height = int(min(500, 45 + len(_view_df) * 24))
+        _edited = st.data_editor(
+            _view_df,
+            width="stretch", height=_sell_height, hide_index=True,
+            num_rows="fixed",
+            disabled=[c for c in _view_df.columns if c not in _edit_cols],
+            key=_sell_widget_key,
+            column_config={
+                "Date": st.column_config.TextColumn("Date", help="YYYY-MM-DD HH:MM"),
+                "Sell rate (₹)": st.column_config.NumberColumn("Sell rate (₹)", format="₹%.2f"),
+                "Qty": st.column_config.NumberColumn("Qty", format="%d"),
+                "Buy rate (₹)": st.column_config.NumberColumn("Buy rate (₹)", format="₹%.2f"),
+                "P&L %": st.column_config.NumberColumn("P&L %", format="%+.1f%%"),
+                "🗑️": st.column_config.CheckboxColumn("🗑️", help="Check = delete this sell entry"),
+            },
+        )
+
+        if _save_clicked:
+            # 🗑️ checked rows pehle delete karo (indices stale na hon),
+            # phir bachi hui cell edits apply karo.
+            _del_msgs = []
+            for _rkey, _cells in ((_edited_rows or {}).items() if isinstance(_edited_rows, dict) else []):
+                if not isinstance(_cells, dict) or not _cells.get("🗑️"):
+                    continue
+                _pos = int(_rkey)
+                if not (0 <= _pos < len(_ledger_df)):
+                    continue
+                _orig = _ledger_df.iloc[_pos]
+                _okd3, _msgd3 = _delete_history_entry(int(_orig["History Index"]))
+                _del_msgs.append(_msgd3 if _okd3 else f"⚠ {_msgd3}")
+            if _del_msgs:
+                st.session_state.pop(_sell_widget_key, None)
+                st.session_state["_trade_flash"] = " · ".join(_del_msgs)
                 st.rerun(scope="app")
-            if _c2.button("✕ Cancel", key=f"pfr_cancelrow_{_ehist_idx}"):
-                st.session_state.pf_sell_edit_pos = None
-                st.rerun(scope="app")
-            st.caption("✏️ This row is now editable — change Date / Company / Qty / Sell rate here, then click **💾 Save row**.")
-        else:
-            _view_df[_act_col] = "✏️ Edit"
-            def _fmt_inr(x):
-                try:
-                    return f"₹{float(x):,.2f}"
-                except (TypeError, ValueError):
-                    return "—"
+            _changes = []
+            for _rkey, _cells in ((_edited_rows or {}).items() if isinstance(_edited_rows, dict) else []):
+                if not isinstance(_cells, dict) or not _cells:
+                    continue
+                _pos = int(_rkey)
+                if not (0 <= _pos < len(_ledger_df)):
+                    continue
+                _orig = _ledger_df.iloc[_pos]
+                _new = _edited.iloc[_pos]
+                _changes.append({
+                    "hist_idx": int(_orig["History Index"]),
+                    "qty": int(float(_new["Qty"])),
+                    "price": float(_new["Sell rate (₹)"]),
+                    "when": str(_new["Date"]).strip(),
+                    "company": str(_new["Company"]).strip(),
+                })
+            if _changes:
+                _ok6, _msg6 = _apply_sell_edits(_changes)
+            else:
+                _ok6, _msg6 = False, "No changes found — edit a cell first, then Save."
+            st.session_state.pop(_sell_widget_key, None)
+            st.session_state["_trade_flash"] = _msg6 if _ok6 else f"⚠ {_msg6}"
+            st.rerun(scope="app")
 
-            def _fmt_signed(x):
-                try:
-                    return f"{float(x):+,.2f}"
-                except (TypeError, ValueError):
-                    return "—"
-
-            def _fmt_pct(x):
-                try:
-                    return f"{float(x):+.1f}%"
-                except (TypeError, ValueError):
-                    return "—"
-
-            def _fmt_qty(x):
-                try:
-                    return f"{float(x):,.0f}"
-                except (TypeError, ValueError):
-                    return "—"
-
-            _ledger_event = st.dataframe(
-                _view_df.style.format({
-                    "Buy rate (₹)": _fmt_inr, "Sell rate (₹)": _fmt_inr,
-                    "Realized P&L (₹)": _fmt_signed, "P&L %": _fmt_pct,
-                    "Qty": _fmt_qty,
-                }, na_rep="—").map(_pos_green, subset=["Realized P&L (₹)", "P&L %"]),
-                width="stretch", hide_index=True,
-                column_config={_act_col: st.column_config.ButtonColumn(_act_col, width="small")},
-                on_select="rerun", selection_mode="single-row", key="pf_sell_table",
-                alt="Sell ledger with buy rate, sell rate, date and realized P&L",
-            )
-            _sell_sel = _ledger_event.get("selection", {}).get("rows") if _ledger_event else None
-            _sel_now = int(_sell_sel[0]) if _sell_sel else None
-            _sel_prev = st.session_state.get("pf_sell_sel_prev")
-            _is_new_click = _sel_now is not None and _sel_now != _sel_prev
-            st.session_state["pf_sell_sel_prev"] = _sel_now
-            if _is_new_click:
-                st.session_state.pf_edit_ticker = None
-                st.session_state.pop("pf_sell_table", None)
-                st.session_state.pf_sell_edit_pos = _sel_now
-                st.rerun(scope="app")
-            st.caption("✏️ Click **Edit** on a row — that row's cells become editable and a **💾 Save** button appears in the same Action column.")
+        # NOTE: purana "Remove a sell" dropdown hata diya — delete ab
+        # table ke andar 🗑️ checkbox column se hota hai (upar Save par).
         st.caption(
             f"Total booked: **₹{_ledger_realized:+,.2f}** · {len(_ledger_rows)} sell(s)"
             + (" · ⚠ The 'no matching Buy' row lost its Buy entry — "
@@ -3283,7 +3646,8 @@ if selected_section == "Portfolio":
     if _flash:
         st.success(_flash)
     render_portfolio()
-    _render_portfolio_ticker_editor()
+    # NOTE: purana "_render_portfolio_ticker_editor()" (Edit entries box)
+    # hata diya — Edit ab table ke andar inline hai (editing_ticker).
 
 elif selected_section == "AI Trading Desk":
     render_ai_trading_desk(

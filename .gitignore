@@ -1,8 +1,23 @@
-data/
-__pycache__/
+# Secrets — kabhi commit nahi hona chahiye
 .streamlit/secrets.toml
-.streamlit/secrets.stockapp.toml
-*.sqlite3
+.streamlit/secrets.*.toml
+secrets.toml
 
-.wrangler/
-node_modules/
+# Database / personal data
+data/
+*.sqlite3
+*.sqlite3.bak*
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Runtime / logs / caches
+logs/
+__pycache__/
+*.pyc
+.premarket_sent.json
+seen_news.json
+
+# Temp test files
+*_temp.py
+chrome_*_profile/
